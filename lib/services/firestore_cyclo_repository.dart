@@ -7,14 +7,16 @@ import '../models/admin_account.dart';
 import '../models/app_notification.dart';
 import '../models/collection_point.dart';
 import '../models/material_item.dart';
+import '../models/persistent_user_profile.dart';
 import '../models/recycle_record.dart';
 import '../models/user.dart';
 import '../models/voucher_item.dart';
 import 'cyclo_repository.dart';
 import 'firestore_catalogue_mapper.dart';
 import 'firestore_catalogue_source.dart';
+import 'firestore_user_mapper.dart';
 
-/// One repository per authenticated session. D3/D4: catalogue reads only.
+/// One repository per authenticated session. Catalogue and own-profile reads.
 /// No inheritance from the demo repository; no local mutation fallback.
 class FirestoreCycloRepository extends CycloRepository {
   FirestoreCycloRepository({
@@ -50,6 +52,16 @@ class FirestoreCycloRepository extends CycloRepository {
   List<CollectionPoint> _centres = const [];
   List<VoucherItem> _vouchers = const [];
 
+  PersistentUserProfile? _profile;
+  Future<PersistentUserProfile>? _profilePending;
+  bool _profileLoading = false;
+  Object? _profileError;
+
+  PersistentUserProfile? get currentProfile => sessionActive ? _profile : null;
+  UserWallet? get wallet => currentProfile?.wallet;
+  bool get isProfileLoading => sessionActive && _profileLoading;
+  Object? get profileError => sessionActive ? _profileError : null;
+
   bool get sessionActive =>
       !_disposed && !_invalidated && _source.currentUid == sessionUid;
   bool get isLoading => sessionActive && _loading;
@@ -72,6 +84,9 @@ class FirestoreCycloRepository extends CycloRepository {
     _invalidated = true;
     _loading = false;
     _error = null;
+    _profile = null;
+    _profileError = null;
+    _profileLoading = false;
     _clear();
     notifyListeners();
   }
@@ -83,6 +98,8 @@ class FirestoreCycloRepository extends CycloRepository {
   @override
   void dispose() {
     _disposed = true;
+    _profile = null;
+    _profileError = null;
     _clear();
     unawaited(_subscription.cancel());
     super.dispose();
@@ -192,9 +209,53 @@ class FirestoreCycloRepository extends CycloRepository {
     return materialByName(name);
   }
 
+  /// A failed read must not expose stale spendable points.
+  Future<PersistentUserProfile> refreshOwnProfile() {
+    _requireSession();
+    if (_source is! FirestoreUserSource) {
+      throw UnsupportedError('Own-profile reads require a user data source.');
+    }
+    return _profilePending ??= Future<PersistentUserProfile>.microtask(
+      _loadOwnProfile,
+    ).whenComplete(() { _profilePending = null; });
+  }
+
+  Future<PersistentUserProfile> _loadOwnProfile() async {
+    _requireSession();
+    _profile = null;
+    _profileLoading = true;
+    _profileError = null;
+    notifyListeners();
+    try {
+      _requireSession();
+      final document = await (_source as FirestoreUserSource)
+          .readOwnProfile(sessionUid);
+      _requireSession();
+      if (document == null) throw StateError('User profile missing.');
+      if (document.id != sessionUid) {
+        throw StateError('Profile owner mismatch.');
+      }
+      final mapped = FirestoreUserMapper.profile(document.id, document.data);
+      _requireSession();
+      _profile = mapped;
+      return mapped;
+    } catch (error) {
+      if (sessionActive) {
+        _profile = null;
+        _profileError = error;
+      }
+      rethrow;
+    } finally {
+      if (sessionActive) {
+        _profileLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
   Never _notReady(String operation) {
     _requireSession();
-    throw UnsupportedError('$operation is not enabled in D3/D4.');
+    throw UnsupportedError('$operation is not enabled in the current repository slice.');
   }
 
   // Deliberately empty caches until their authorized read paths are implemented.
@@ -203,7 +264,10 @@ class FirestoreCycloRepository extends CycloRepository {
   @override
   List<AppNotification> get notifications => const [];
   @override
-  List<CycloUser> get users => const [];
+  List<CycloUser> get users {
+    final profile = currentProfile;
+    return profile == null ? const [] : List.unmodifiable([profile.legacyUser]);
+  }
   @override
   List<AdminAccount> get admins => const [];
 
