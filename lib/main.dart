@@ -28,8 +28,8 @@ Future<void> main() async {
   debugPrint('Firebase initialized: ${app.options.projectId}');
 
   final identityService = FirebaseIdentityService();
-  // C4 requires explicit sign-in at startup; session restoration is C7.
-  await identityService.signOut();
+  // C7: let Firebase restore its persisted session. The app verifies the
+  // restored identity and server-side role/profile before displaying a dashboard.
   runApp(CycloApp(identityService: identityService));
   if (kIsWeb) {
     SemanticsBinding.instance.ensureSemantics();
@@ -98,6 +98,11 @@ class _CycloAppState extends State<CycloApp> {
   final Map<String, CycloUser> accounts = {};
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
   StreamSubscription<User?>? _authSubscription;
+  StreamSubscription<String?>? _adminRoleSubscription;
+  int _adminWatchGeneration = 0;
+  bool _initialAuthEvent = true;
+  bool _restoringSession = false;
+  String? _restoringUid;
   CycloUser? currentUser;
   String? _adminUid;
   String? _adminName;
@@ -107,43 +112,178 @@ class _CycloAppState extends State<CycloApp> {
   @override
   void initState() {
     super.initState();
-    _authSubscription = widget.identityService?.authChanges.listen((user) {
-      if (!mounted) return;
-      if ((currentUser != null && user?.uid != currentUser!.uid) ||
-          (_adminUid != null && user?.uid != _adminUid)) {
+    final service = widget.identityService;
+    if (service == null) return;
+    _restoringSession = true;
+    _authSubscription = service.authChanges.listen(
+      _onAuthChanged,
+      onError: (Object error) {
+        if (!mounted) return;
+        _initialAuthEvent = false;
+        unawaited(_switchMode(false));
+      },
+    );
+  }
+
+  void _onAuthChanged(User? user) {
+    if (!mounted) return;
+    if (_initialAuthEvent) {
+      _initialAuthEvent = false;
+      _restoringUid = user?.uid;
+      if (user == null) {
+        setState(() => _restoringSession = false);
+      } else {
+        unawaited(_restoreSession(user));
+      }
+      return;
+    }
+    if (_restoringSession && user?.uid != _restoringUid) {
+      setState(() {
+        _restoringSession = false;
+        _restoringUid = null;
+      });
+    }
+    // Explicit login callbacks own new sign-ins. A changed account must never
+    // inherit the current dashboard (including changes from another tab).
+    if ((currentUser != null && user?.uid != currentUser!.uid) ||
+        (_adminUid != null && user?.uid != _adminUid)) {
+      _stopAdminWatch();
+      setState(() {
+        currentUser = null;
+        _adminUid = null;
+        _adminName = null;
+        _showAdminLogin = false;
+      });
+    }
+  }
+
+  bool _canRestore(String uid) => mounted && _restoringSession &&
+      !_switching && _restoringUid == uid &&
+      widget.identityService?.currentUser?.uid == uid;
+
+  Future<void> _restoreSession(User user) async {
+    final service = widget.identityService!;
+    final uid = user.uid;
+    const timeout = Duration(seconds: 15);
+    try {
+      // Revalidate the restored account rather than trusting stored UI state.
+      await user.reload().timeout(timeout);
+      if (!_canRestore(uid)) return;
+      final adminName = await service.activeAdminDisplayName().timeout(timeout);
+      if (!_canRestore(uid)) return;
+      if (adminName != null) {
         setState(() {
-          currentUser = null;
-          _adminUid = null;
-          _adminName = null;
+          _adminUid = uid;
+          _adminName = adminName;
+          _showAdminLogin = true;
+          _restoringSession = false;
+          _restoringUid = null;
+        });
+        _watchAdmin(uid);
+        return;
+      }
+      final profile = await service.loadProfile().timeout(timeout);
+      if (!_canRestore(uid)) return;
+      if (profile == null) {
+        // Missing profiles can be recovered using the existing login form.
+        await _switchMode(false);
+        return;
+      }
+      setState(() {
+        currentUser = CycloUser(
+          uid: profile.uid,
+          fullName: profile.fullName,
+          username: profile.username,
+          email: profile.email,
+          password: '',
+        );
+        _restoringSession = false;
+        _restoringUid = null;
+      });
+    } catch (_) {
+      if (_canRestore(uid)) {
+        await _switchMode(false);
+        if (mounted) {
+          _messengerKey.currentState?.showSnackBar(
+            const SnackBar(content: Text('Session could not be verified. Please sign in again.')),
+          );
+        }
+      }
+    } finally {
+      if (mounted && _restoringSession && _restoringUid == uid) {
+        setState(() {
+          _restoringSession = false;
+          _restoringUid = null;
         });
       }
-    });
+    }
+  }
+
+  void _stopAdminWatch() {
+    _adminWatchGeneration++;
+    final old = _adminRoleSubscription;
+    _adminRoleSubscription = null;
+    if (old != null) unawaited(old.cancel());
+  }
+
+  void _watchAdmin(String uid) {
+    _stopAdminWatch();
+    final generation = _adminWatchGeneration;
+    final service = widget.identityService!;
+    bool isCurrent() => mounted && !_switching &&
+        generation == _adminWatchGeneration && _adminUid == uid &&
+        service.currentUser?.uid == uid;
+
+    void revoke() {
+      if (!isCurrent()) return;
+      unawaited(_switchMode(true));
+      _messengerKey.currentState?.showSnackBar(
+        const SnackBar(content: Text('Admin authorization is no longer verified. Please sign in again.')),
+      );
+    }
+
+    _adminRoleSubscription = service.watchActiveAdminDisplayName(uid).listen(
+      (name) {
+        if (!isCurrent()) return;
+        if (name == null) {
+          revoke();
+        } else if (name != _adminName) {
+          setState(() => _adminName = name);
+        }
+      },
+      onError: (Object error) => revoke(),
+    );
   }
 
   @override
   void dispose() {
     _authSubscription?.cancel();
+    _stopAdminWatch();
     repository.dispose();
     super.dispose();
   }
 
   Future<void> _switchMode(bool admin) async {
-    if (_switching) return;
-    _switching = true;
+    if (_switching || !mounted) return;
+    _stopAdminWatch();
+    // Hide the protected dashboard immediately, even if sign-out fails.
+    setState(() {
+      _switching = true;
+      _restoringSession = false;
+      _restoringUid = null;
+      currentUser = null;
+      _adminUid = null;
+      _adminName = null;
+      _showAdminLogin = admin;
+    });
     try {
       await widget.identityService?.signOut();
-      if (mounted) setState(() {
-        currentUser = null;
-        _adminUid = null;
-        _adminName = null;
-        _showAdminLogin = admin;
-      });
     } catch (_) {
       _messengerKey.currentState?.showSnackBar(
-        const SnackBar(content: Text('Unable to sign out. Please retry.')),
+        const SnackBar(content: Text('Unable to sign out. Retry signing out or close this browser session.')),
       );
     } finally {
-      _switching = false;
+      if (mounted) setState(() => _switching = false);
     }
   }
 
@@ -156,17 +296,20 @@ class _CycloAppState extends State<CycloApp> {
       throw StateError('Admin session changed.');
     }
     // The login screen already checked the active role on the server.
-    if (mounted) setState(() {
+    if (!mounted) return;
+    setState(() {
       currentUser = null;
       _adminUid = uid;
       _adminName = name;
     });
+    _watchAdmin(uid);
   }
 
   Future<void> _handleAuthenticated(CycloUser user) async {
     final service = widget.identityService;
     if (service != null) {
-      if (user.uid == null || service.currentUser?.uid != user.uid) {
+      if (_switching || _showAdminLogin || user.uid == null ||
+          service.currentUser?.uid != user.uid) {
         throw StateError('Authentication session changed.');
       }
       // No legacy password or account copy. The profile already lives in Firestore.
@@ -201,7 +344,20 @@ class _CycloAppState extends State<CycloApp> {
           elevation: 0,
         ),
       ),
-      home: _adminName != null
+      home: _restoringSession || _switching
+          ? Scaffold(
+              body: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const CircularProgressIndicator(),
+                    const SizedBox(height: 16),
+                    Text(_restoringSession ? 'Verifying session...' : 'Signing out...'),
+                  ],
+                ),
+              ),
+            )
+          : _adminName != null
           ? AdminDashboardScreen(
               repository: repository,
               adminName: _adminName!,
