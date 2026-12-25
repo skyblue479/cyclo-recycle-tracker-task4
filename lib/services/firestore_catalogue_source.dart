@@ -36,8 +36,13 @@ abstract interface class FirestoreNotificationSource {
   Future<NotificationDocuments> readOwnNotifications(String uid);
 }
 
+abstract interface class FirestoreRedemptionSource {
+  Future<List<CatalogueDocument>> readOwnRedemptions(String uid);
+}
+
 class FirebaseCatalogueSource implements FirestoreCatalogueSource,
-    FirestoreUserSource, FirestoreRecordSource, FirestoreNotificationSource {
+    FirestoreUserSource, FirestoreRecordSource, FirestoreNotificationSource,
+    FirestoreRedemptionSource {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -128,5 +133,23 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
       personal: convert(results[0]), broadcasts: convert(results[1]),
       states: convert(results[2]),
     );
+  }
+
+  @override
+  Future<List<CatalogueDocument>> readOwnRedemptions(String uid) async {
+    if (currentUid != uid || uid.isEmpty || uid.contains('/')) {
+      throw StateError('Only current user redemptions can be read.');
+    }
+    final snapshot = await _db.collection('redemptions')
+        .where('user_id', isEqualTo: uid)
+        .orderBy('redeemed_at', descending: true)
+        .get(const GetOptions(source: Source.server));
+    if (currentUid != uid || snapshot.metadata.isFromCache ||
+        snapshot.metadata.hasPendingWrites) {
+      throw StateError('Server-confirmed redemptions required.');
+    }
+    return snapshot.docs
+        .map((doc) => CatalogueDocument(doc.id, doc.data()))
+        .toList(growable: false);
   }
 }
