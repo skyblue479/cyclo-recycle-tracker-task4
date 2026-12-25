@@ -16,7 +16,7 @@ class InMemoryCycloRepository extends CycloRepository {
   final List<MaterialItem> _materials = [];
   final List<AppNotification> _notifications = [];
   final List<CycloUser> _users = [];
-  final List<AdminAccount> _admins = [demoAdmin];
+  final List<AdminAccount> _admins;
 
   // Demo credentials for the coursework prototype: admin / admin123.
   static const AdminAccount demoAdmin = AdminAccount(
@@ -25,11 +25,12 @@ class InMemoryCycloRepository extends CycloRepository {
     displayName: 'Cyclo Administrator',
   );
 
-  InMemoryCycloRepository() {
-    _seedUsers();
+  InMemoryCycloRepository({bool includeDemoAccounts = true})
+      : _admins = includeDemoAccounts ? [demoAdmin] : [] {
+    if (includeDemoAccounts) _seedUsers();
     _seedCentres();
     _seedMaterials();
-    _seedRecords();
+    if (includeDemoAccounts) _seedRecords();
   }
 
   @override
