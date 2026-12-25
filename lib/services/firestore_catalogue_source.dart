@@ -23,8 +23,21 @@ abstract interface class FirestoreRecordSource {
   Future<List<CatalogueDocument>> readOwnRecords(String uid);
 }
 
-class FirebaseCatalogueSource
-    implements FirestoreCatalogueSource, FirestoreUserSource, FirestoreRecordSource {
+class NotificationDocuments {
+  final List<CatalogueDocument> personal;
+  final List<CatalogueDocument> broadcasts;
+  final List<CatalogueDocument> states;
+  const NotificationDocuments({
+    required this.personal, required this.broadcasts, required this.states,
+  });
+}
+
+abstract interface class FirestoreNotificationSource {
+  Future<NotificationDocuments> readOwnNotifications(String uid);
+}
+
+class FirebaseCatalogueSource implements FirestoreCatalogueSource,
+    FirestoreUserSource, FirestoreRecordSource, FirestoreNotificationSource {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -88,5 +101,32 @@ class FirebaseCatalogueSource
     return snapshot.docs
         .map((doc) => CatalogueDocument(doc.id, doc.data()))
         .toList(growable: false);
+  }
+
+  @override
+  Future<NotificationDocuments> readOwnNotifications(String uid) async {
+    if (currentUid != uid || uid.isEmpty || uid.contains('/')) {
+      throw StateError('Only current user notifications can be read.');
+    }
+    const options = GetOptions(source: Source.server);
+    final notifications = _db.collection('notifications');
+    final results = await Future.wait([
+      notifications.where('recipient_uid', isEqualTo: uid)
+          .orderBy('created_at', descending: true).get(options),
+      notifications.where('recipient_uid', isNull: true)
+          .orderBy('created_at', descending: true).get(options),
+      _db.collection('users').doc(uid).collection('notification_states')
+          .get(options),
+    ]);
+    if (currentUid != uid || results.any((snapshot) =>
+        snapshot.metadata.isFromCache || snapshot.metadata.hasPendingWrites)) {
+      throw StateError('Server-confirmed notifications required.');
+    }
+    List<CatalogueDocument> convert(QuerySnapshot<Map<String, dynamic>> snap) =>
+        snap.docs.map((doc) => CatalogueDocument(doc.id, doc.data())).toList();
+    return NotificationDocuments(
+      personal: convert(results[0]), broadcasts: convert(results[1]),
+      states: convert(results[2]),
+    );
   }
 }
