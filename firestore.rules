@@ -20,7 +20,46 @@ service cloud.firestore {
     // C2: initial profile + unique username reservation must be created
     // together. All initial wallet counters are zero and immutable to clients.
     function validUsername(name) {
-      return name is string && name.matches('^[a-z0-9_][a-z0-9_-]{2,29}
+      return name is string && name.matches('^[a-z0-9_][a-z0-9_-]{2,29}$');
+    }
+
+    function validNewProfile(uid) {
+      let d = request.resource.data;
+      return isOwner(uid)
+        && request.auth.token.email is string
+        && d.keys().hasAll(['full_name', 'username', 'username_normalized',
+          'email', 'available_points', 'earned_points', 'spent_points',
+          'last_operation_id', 'created_at', 'updated_at'])
+        && d.keys().hasOnly(['full_name', 'username', 'username_normalized',
+          'email', 'available_points', 'earned_points', 'spent_points',
+          'last_operation_id', 'created_at', 'updated_at'])
+        && d.full_name is string && d.full_name.size() > 0 && d.full_name.size() <= 100
+        && d.username == d.username_normalized
+        && validUsername(d.username_normalized)
+        && d.email == request.auth.token.email
+        && d.available_points is int && d.available_points == 0
+        && d.earned_points is int && d.earned_points == 0
+        && d.spent_points is int && d.spent_points == 0
+        && d.last_operation_id == null
+        && d.created_at == request.time && d.updated_at == request.time
+        && !exists(/databases/$(database)/documents/usernames/$(d.username_normalized))
+        && getAfter(/databases/$(database)/documents/usernames/$(d.username_normalized)).data.user_id == uid;
+    }
+
+    function validNewReservation(name) {
+      let d = request.resource.data;
+      let uid = request.auth.uid;
+      return validUsername(name)
+        && d.keys().hasAll(['user_id', 'created_at'])
+        && d.keys().hasOnly(['user_id', 'created_at'])
+        && d.user_id == uid && d.created_at == request.time
+        && !exists(/databases/$(database)/documents/users/$(uid))
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.username_normalized == name;
+    }
+
+    // C2: only atomic zero-balance profile registration is newly allowed.
+    // Other client mutations remain denied. IAM-authorized operations bypass
+    // client rules and must be controlled separately.
     match /users/{uid} {
       allow get: if isOwner(uid) || isAdmin();
       allow list: if isAdmin();
@@ -78,108 +117,6 @@ service cloud.firestore {
       allow read: if false;
       allow create: if signedIn() && validNewReservation(normalizedUsername);
       allow update, delete: if false;
-    }
-
-    // Default deny for unknown collections and subcollections.
-    match /{document=**} {
-      allow read, write: if false;
-    }
-  }
-}
-);
-    }
-
-    function validNewProfile(uid) {
-      let d = request.resource.data;
-      return isOwner(uid)
-        && request.auth.token.email is string
-        && d.keys().hasAll(['full_name', 'username', 'username_normalized',
-          'email', 'available_points', 'earned_points', 'spent_points',
-          'last_operation_id', 'created_at', 'updated_at'])
-        && d.keys().hasOnly(['full_name', 'username', 'username_normalized',
-          'email', 'available_points', 'earned_points', 'spent_points',
-          'last_operation_id', 'created_at', 'updated_at'])
-        && d.full_name is string && d.full_name.size() > 0 && d.full_name.size() <= 100
-        && d.username == d.username_normalized
-        && validUsername(d.username_normalized)
-        && d.email == request.auth.token.email
-        && d.available_points is int && d.available_points == 0
-        && d.earned_points is int && d.earned_points == 0
-        && d.spent_points is int && d.spent_points == 0
-        && d.last_operation_id == null
-        && d.created_at == request.time && d.updated_at == request.time
-        && !exists(/databases/$(database)/documents/usernames/$(d.username_normalized))
-        && getAfter(/databases/$(database)/documents/usernames/$(d.username_normalized)).data.user_id == uid;
-    }
-
-    function validNewReservation(name) {
-      let d = request.resource.data;
-      let uid = request.auth.uid;
-      return validUsername(name)
-        && d.keys().hasAll(['user_id', 'created_at'])
-        && d.keys().hasOnly(['user_id', 'created_at'])
-        && d.user_id == uid && d.created_at == request.time
-        && !exists(/databases/$(database)/documents/users/$(uid))
-        && getAfter(/databases/$(database)/documents/users/$(uid)).data.username_normalized == name;
-    }
-
-    // C2: only atomic zero-balance profile registration is newly allowed.
-    // Other client mutations remain denied. IAM-authorized operations bypass
-    // client rules and must be controlled separately.
-    match /users/{uid} {
-      allow get: if isOwner(uid) || isAdmin();
-      allow list: if isAdmin();
-      allow write: if false;
-
-      match /notification_states/{notificationId} {
-        allow read: if isOwner(uid);
-        allow write: if false;
-      }
-    }
-
-    match /admins/{uid} {
-      allow get: if isOwner(uid) || isAdmin();
-      allow list: if isAdmin();
-      allow write: if false;
-    }
-
-    match /materials/{materialId} {
-      allow read: if signedIn();
-      allow write: if false;
-    }
-
-    match /recycling_centres/{centreId} {
-      allow read: if signedIn();
-      allow write: if false;
-    }
-
-    match /vouchers/{voucherId} {
-      allow read: if signedIn();
-      allow write: if false;
-    }
-
-    match /records/{recordId} {
-      allow read: if isAdmin() ||
-        (signedIn() && resource.data.user_id == request.auth.uid
-          && resource.data.is_deleted == false);
-      allow write: if false;
-    }
-
-    match /notifications/{notificationId} {
-      allow read: if isAdmin() ||
-        (signedIn() && (resource.data.recipient_uid == request.auth.uid
-          || resource.data.recipient_uid == null));
-      allow write: if false;
-    }
-
-    match /redemptions/{redemptionId} {
-      allow read: if isAdmin() ||
-        (signedIn() && resource.data.user_id == request.auth.uid);
-      allow write: if false;
-    }
-
-    match /usernames/{normalizedUsername} {
-      allow read, write: if false;
     }
 
     // Default deny for unknown collections and subcollections.
