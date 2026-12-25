@@ -114,6 +114,25 @@ class FirebaseIdentityService {
     return saved;
   }
 
+  /// Observe server-confirmed role changes for the current admin.
+  /// Cached or uncommitted snapshots cannot establish or change privileges.
+  Stream<String?> watchActiveAdminDisplayName(String uid) {
+    return _db.collection('admins').doc(uid)
+        .snapshots(includeMetadataChanges: true)
+        .where((snapshot) => !snapshot.metadata.isFromCache &&
+            !snapshot.metadata.hasPendingWrites)
+        .map((snapshot) {
+          final data = snapshot.data();
+          final name = data?['display_name'];
+          if (_auth.currentUser?.uid != uid ||
+              data?['is_active'] != true || name is! String ||
+              name.trim().isEmpty) {
+            return null;
+          }
+          return name;
+        });
+  }
+
   /// Role lookup for an authenticated account, not a client-granted role.
   Future<String?> activeAdminDisplayName() async {
     final uid = _auth.currentUser?.uid;
@@ -123,7 +142,10 @@ class FirebaseIdentityService {
     );
     if (_auth.currentUser?.uid != uid) throw StateError('Session changed.');
     final data = snapshot.data();
-    if (data == null || data['is_active'] != true) return null;
-    return data['display_name'] as String;
+    final name = data?['display_name'];
+    if (data?['is_active'] != true || name is! String || name.trim().isEmpty) {
+      return null;
+    }
+    return name;
   }
 }
