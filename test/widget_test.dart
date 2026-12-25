@@ -1,3 +1,5 @@
+import 'dart:ui' show Size;
+
 import 'package:cyclo_recycle_tracker/main.dart';
 import 'package:cyclo_recycle_tracker/models/user.dart';
 import 'package:cyclo_recycle_tracker/services/in_memory_cyclo_repository.dart';
