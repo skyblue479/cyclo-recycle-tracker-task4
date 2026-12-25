@@ -62,6 +62,12 @@ class _IdentityProbeState extends State<IdentityProbe> {
   }
 
   Future<void> _showProfile() async {
+    final role = await _service.activeAdminDisplayName();
+    if (role != null) {
+      _log('Active admin role: $role');
+      _log('Dedicated admin account; no normal user profile required.');
+      return;
+    }
     final profile = await _service.loadProfile();
     if (profile == null) {
       _log('Authenticated, but profile missing. Enter name and username, then Complete profile.');
@@ -73,8 +79,7 @@ class _IdentityProbeState extends State<IdentityProbe> {
         .get(const GetOptions(source: Source.server));
     final data = snap.data()!;
     _log('Wallet: earned=${data['earned_points']}, spent=${data['spent_points']}, available=${data['available_points']}');
-    final role = await _service.activeAdminDisplayName();
-    _log(role == null ? 'PASS: no active admin role' : 'CHECK: account has an active admin role');
+    _log('PASS: no active admin role');
   }
 
   Future<void> _register() async {
@@ -98,6 +103,27 @@ class _IdentityProbeState extends State<IdentityProbe> {
     await _service.completeProfile(fullName: _name.text, username: _username.text);
     _log('PASS: profile available');
     await _showProfile();
+  }
+
+  // Verify a role-gated server query without printing private profile data.
+  Future<void> _verifyAdminAccess() async {
+    if (_service.currentUser == null) throw StateError('Sign in first.');
+    final role = await _service.activeAdminDisplayName();
+    final activeAdmin = role != null;
+    _log(activeAdmin ? 'Active admin role: $role' : 'No active admin role');
+    try {
+      await FirebaseFirestore.instance.collection('users').limit(1).get(
+        const GetOptions(source: Source.server),
+      );
+      _log(activeAdmin
+          ? 'PASS: admin-only user listing allowed'
+          : 'FAIL: non-admin user listing unexpectedly allowed');
+    } on FirebaseException catch (e) {
+      if (e.code != 'permission-denied') rethrow;
+      _log(activeAdmin
+          ? 'FAIL: active admin user listing denied'
+          : 'PASS: non-admin user listing denied');
+    }
   }
 
   Future<void> _verifyWalletProtection() async {
@@ -157,6 +183,7 @@ class _IdentityProbeState extends State<IdentityProbe> {
                   OutlinedButton(onPressed: _busy ? null : () => _run(_login), child: const Text('Sign in')),
                   OutlinedButton(onPressed: _busy ? null : () => _run(_complete), child: const Text('Complete profile')),
                   OutlinedButton(onPressed: _busy ? null : () => _run(_verifyWalletProtection), child: const Text('Test wallet protection')),
+                  OutlinedButton(onPressed: _busy ? null : () => _run(_verifyAdminAccess), child: const Text('Test admin access')),
                   OutlinedButton(onPressed: _busy ? null : () => _run(() async {
                     await _service.signOut();
                     _log('PASS: signed out');
