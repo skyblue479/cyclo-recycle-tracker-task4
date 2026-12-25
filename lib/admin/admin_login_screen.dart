@@ -1,12 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../services/cyclo_repository.dart';
+import '../services/firebase_identity_service.dart';
 import 'admin_dashboard_screen.dart';
 import 'admin_widgets.dart';
 
 class AdminLoginScreen extends StatefulWidget {
   final CycloRepository repository;
-  const AdminLoginScreen({super.key, required this.repository});
+  final FirebaseIdentityService? identityService;
+  final Future<void> Function(String uid, String name)? onAdminAuthenticated;
+  final VoidCallback? onBackToUser;
+  const AdminLoginScreen({super.key, required this.repository, this.identityService, this.onAdminAuthenticated, this.onBackToUser});
 
   @override
   State<AdminLoginScreen> createState() => _AdminLoginScreenState();
@@ -17,6 +21,7 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
   final _usernameController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _hidePassword = true;
+  bool _busy = false;
   String? _loginError;
 
   @override
@@ -26,8 +31,40 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
     super.dispose();
   }
 
-  void _login() {
-    if (!_formKey.currentState!.validate()) return;
+  Future<void> _login() async {
+    if (_busy || !_formKey.currentState!.validate()) return;
+    final service = widget.identityService;
+    if (service != null) {
+      final email = _usernameController.text.trim();
+      final password = _passwordController.text;
+      setState(() {
+        _busy = true;
+        _loginError = null;
+      });
+      try {
+        await service.signOut();
+        await service.signIn(email, password);
+        final uid = service.currentUser?.uid;
+        final name = await service.activeAdminDisplayName();
+        final callback = widget.onAdminAuthenticated;
+        if (uid == null || name == null || callback == null || !mounted ||
+            service.currentUser?.uid != uid) {
+          await service.signOut();
+          if (mounted) setState(() => _loginError = 'Access denied: an active administrator account is required.');
+          return;
+        }
+        await callback(uid, name);
+      } catch (_) {
+        try { await service.signOut(); } catch (_) { /* no dashboard access */ }
+        if (mounted) setState(() => _loginError = 'Unable to sign in as admin. Check credentials or connection.');
+      } finally {
+        if (mounted) {
+          _passwordController.clear();
+          setState(() => _busy = false);
+        }
+      }
+      return;
+    }
     final admin = widget.repository.authenticateAdmin(
       _usernameController.text.trim(),
       _passwordController.text,
@@ -98,13 +135,16 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
                         TextFormField(
                           controller: _usernameController,
                           textInputAction: TextInputAction.next,
-                          decoration: _decoration('Admin username', Icons.person_outline),
-                          validator: (value) => value == null || value.trim().isEmpty ? 'Please enter your username.' : null,
+                          enabled: !_busy,
+                          keyboardType: widget.identityService == null ? TextInputType.text : TextInputType.emailAddress,
+                          decoration: _decoration(widget.identityService == null ? 'Admin username' : 'Admin email', Icons.person_outline),
+                          validator: (value) => value == null || value.trim().isEmpty ? 'Please enter your admin login.' : null,
                           onChanged: (_) => setState(() => _loginError = null),
                         ),
                         const SizedBox(height: 14),
                         TextFormField(
                           controller: _passwordController,
+                          enabled: !_busy,
                           obscureText: _hidePassword,
                           onFieldSubmitted: (_) => _login(),
                           decoration: _decoration('Password', Icons.lock_outline).copyWith(
@@ -125,9 +165,9 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
                         SizedBox(
                           height: 50,
                           child: ElevatedButton.icon(
-                            onPressed: _login,
+                            onPressed: _busy ? null : _login,
                             icon: const Icon(Icons.login),
-                            label: const Text('Sign In'),
+                            label: Text(_busy ? 'Signing in...' : 'Sign In'),
                             style: ElevatedButton.styleFrom(backgroundColor: adminPrimaryGreen, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
                           ),
                         ),
@@ -135,8 +175,16 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
                         Container(
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(color: adminLightGreen, borderRadius: BorderRadius.circular(13)),
-                          child: const Text('Demo credentials\nUsername: admin\nPassword: admin123', style: TextStyle(color: adminDarkGreen, fontSize: 12, height: 1.5)),
+                          child: Text(widget.identityService == null
+                              ? 'Demo credentials\nUsername: admin\nPassword: admin123'
+                              : 'Firebase sign-in requires a provisioned, active administrator account.',
+                              style: const TextStyle(color: adminDarkGreen, fontSize: 12, height: 1.5)),
                         ),
+                        if (widget.onBackToUser != null)
+                          TextButton(
+                            onPressed: _busy ? null : widget.onBackToUser,
+                            child: const Text('Back to user login'),
+                          ),
                       ],
                     ),
                   ),
