@@ -108,6 +108,7 @@ class _CycloAppState extends State<CycloApp> {
   String? _adminName;
   bool _showAdminLogin = false;
   bool _switching = false;
+  bool _signOutFailed = false;
 
   @override
   void initState() {
@@ -269,6 +270,7 @@ class _CycloAppState extends State<CycloApp> {
     // Hide the protected dashboard immediately, even if sign-out fails.
     setState(() {
       _switching = true;
+      _signOutFailed = false;
       _restoringSession = false;
       _restoringUid = null;
       currentUser = null;
@@ -279,9 +281,7 @@ class _CycloAppState extends State<CycloApp> {
     try {
       await widget.identityService?.signOut();
     } catch (_) {
-      _messengerKey.currentState?.showSnackBar(
-        const SnackBar(content: Text('Unable to sign out. Retry signing out or close this browser session.')),
-      );
+      if (mounted) setState(() => _signOutFailed = true);
     } finally {
       if (mounted) setState(() => _switching = false);
     }
@@ -357,6 +357,25 @@ class _CycloAppState extends State<CycloApp> {
                 ),
               ),
             )
+          : _signOutFailed
+              ? Scaffold(
+                  body: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('Sign-out failed. Your dashboard is locked. Retry before refreshing or leaving this shared device.', textAlign: TextAlign.center),
+                          const SizedBox(height: 16),
+                          FilledButton(
+                            onPressed: () => _switchMode(_showAdminLogin),
+                            child: const Text('Retry sign out'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
           : _adminName != null
           ? AdminDashboardScreen(
               repository: repository,
