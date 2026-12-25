@@ -11,7 +11,11 @@ class AdminDashboardScreen extends StatelessWidget {
   final CycloRepository repository;
   final String adminName;
 
-  const AdminDashboardScreen({super.key, required this.repository, required this.adminName});
+  final bool readOnlyPreview;
+  final Future<void> Function()? onFirebaseLogout;
+
+  const AdminDashboardScreen({super.key, required this.repository, required this.adminName,
+    this.readOnlyPreview = false, this.onFirebaseLogout});
 
   Future<void> _logout(BuildContext context) async {
     final confirmed = await showDialog<bool>(
@@ -30,6 +34,11 @@ class AdminDashboardScreen extends StatelessWidget {
       ),
     );
     if (confirmed != true || !context.mounted) return;
+    final logout = onFirebaseLogout;
+    if (logout != null) {
+      await logout();
+      return;
+    }
     // The admin dashboard replaced the login route after successful sign-in.
     // Returning to the first route closes all admin-only pages and returns
     // the user to the main application without creating a login/dashboard
@@ -38,6 +47,12 @@ class AdminDashboardScreen extends StatelessWidget {
   }
 
   void _open(BuildContext context, Widget page) {
+    if (readOnlyPreview) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Management will be enabled after Firestore repository integration.')),
+      );
+      return;
+    }
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
   }
 
@@ -68,6 +83,13 @@ class AdminDashboardScreen extends StatelessWidget {
               Text('Welcome, $adminName', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: adminDarkGreen)),
               const SizedBox(height: 4),
               const Text('Review recycling activity and keep Cyclo running smoothly.', style: TextStyle(color: Colors.grey)),
+              if (readOnlyPreview) ...[
+                const SizedBox(height: 12),
+                const Card(child: Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Text('Development preview: Firebase admin identity verified. Metrics are placeholders; management is disabled until Firestore integration.'),
+                )),
+              ],
               const SizedBox(height: 20),
               const Text('Submission overview', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
               const SizedBox(height: 11),
@@ -108,7 +130,10 @@ class AdminDashboardScreen extends StatelessWidget {
               _AdminMenuTile(icon: Icons.notifications_active_outlined, title: 'Notifications & Announcements', subtitle: 'Review alerts and broadcast messages', onTap: () => _open(context, AdminNotificationsScreen(repository: repository))),
               _AdminMenuTile(icon: Icons.recycling_outlined, title: 'Material Point Rates', subtitle: 'Manage recyclable materials and points per kg', onTap: () => _open(context, AdminMaterialsScreen(repository: repository))),
               const SizedBox(height: 14),
-              const Text('Demo mode: records and admin changes are kept in memory until the app restarts.', style: TextStyle(color: Colors.grey, fontSize: 11), textAlign: TextAlign.center),
+              Text(readOnlyPreview
+                  ? 'Firebase admin preview — no management writes enabled.'
+                  : 'Demo mode: records and admin changes are kept in memory until the app restarts.',
+                  style: const TextStyle(color: Colors.grey, fontSize: 11), textAlign: TextAlign.center),
             ],
           )),
         );
