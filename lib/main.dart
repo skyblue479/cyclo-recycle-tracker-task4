@@ -1,12 +1,15 @@
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
+import 'package:flutter/widgets.dart' show WidgetsFlutterBinding;
 import 'package:flutter/semantics.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'admin/admin_login_screen.dart';
+import 'firebase_options.dart';
 import 'models/app_notification.dart';
 import 'models/collection_point.dart';
 import 'models/recycle_record.dart';
@@ -14,7 +17,13 @@ import 'models/user.dart';
 import 'services/cyclo_repository.dart';
 import 'services/in_memory_cyclo_repository.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final app = await Firebase.initializeApp(
+    options: DefaultFirebaseOptions.currentPlatform,
+  );
+  debugPrint('Firebase initialized: ${app.options.projectId}');
+
   runApp(const CycloApp());
   if (kIsWeb) {
     SemanticsBinding.instance.ensureSemantics();
