@@ -9,6 +9,7 @@ import '../models/collection_point.dart';
 import '../models/material_item.dart';
 import '../models/persistent_user_profile.dart';
 import '../models/persistent_recycle_record.dart';
+import '../models/persistent_redemption.dart';
 import '../models/recycle_record.dart';
 import '../models/user.dart';
 import '../models/voucher_item.dart';
@@ -18,6 +19,7 @@ import 'firestore_catalogue_source.dart';
 import 'firestore_user_mapper.dart';
 import 'firestore_record_mapper.dart';
 import 'firestore_notification_mapper.dart';
+import 'firestore_redemption_mapper.dart';
 
 /// One repository per authenticated session. Catalogue and own-profile reads.
 /// No inheritance from the demo repository; no local mutation fallback.
@@ -98,6 +100,23 @@ class FirestoreCycloRepository extends CycloRepository {
     _inboxLoaded = false;
   }
 
+  List<PersistentRedemption> _redemptions = const [];
+  Future<void>? _redemptionPending;
+  bool _redemptionLoading = false;
+  bool _redemptionLoaded = false;
+  Object? _redemptionError;
+
+  List<PersistentRedemption> get redemptions =>
+      sessionActive ? _redemptions : const [];
+  bool get isRedemptionLoading => sessionActive && _redemptionLoading;
+  bool get isRedemptionLoaded => sessionActive && _redemptionLoaded;
+  Object? get redemptionError => sessionActive ? _redemptionError : null;
+
+  void _clearRedemptions() {
+    _redemptions = const [];
+    _redemptionLoaded = false;
+  }
+
   bool get sessionActive =>
       !_disposed && !_invalidated && _source.currentUid == sessionUid;
   bool get isLoading => sessionActive && _loading;
@@ -123,6 +142,9 @@ class FirestoreCycloRepository extends CycloRepository {
     _profile = null;
     _profileError = null;
     _profileLoading = false;
+    _redemptionLoading = false;
+    _redemptionError = null;
+    _clearRedemptions();
     _inboxLoading = false;
     _inboxError = null;
     _clearInbox();
@@ -140,6 +162,8 @@ class FirestoreCycloRepository extends CycloRepository {
   @override
   void dispose() {
     _disposed = true;
+    _clearRedemptions();
+    _redemptionError = null;
     _clearInbox();
     _inboxError = null;
     _clearHistory();
@@ -381,6 +405,60 @@ class FirestoreCycloRepository extends CycloRepository {
         notifyListeners();
       }
     }
+  }
+
+  Future<void> refreshOwnRedemptions() {
+    _requireSession();
+    if (_source is! FirestoreRedemptionSource) {
+      throw UnsupportedError('Redemption reads require a redemption data source.');
+    }
+    return _redemptionPending ??= Future<void>.microtask(_loadOwnRedemptions)
+        .whenComplete(() { _redemptionPending = null; });
+  }
+
+  Future<void> _loadOwnRedemptions() async {
+    _requireSession();
+    _clearRedemptions();
+    _redemptionLoading = true;
+    _redemptionError = null;
+    notifyListeners();
+    try {
+      _requireSession();
+      final docs = await (_source as FirestoreRedemptionSource)
+          .readOwnRedemptions(sessionUid);
+      _requireSession();
+      final mapped = docs.map((doc) => FirestoreRedemptionMapper.redemption(
+        doc.id, doc.data, ownerUid: sessionUid,
+      )).toList()..sort((a, b) {
+        final order = b.redeemedAt.compareTo(a.redeemedAt);
+        return order == 0 ? a.id.compareTo(b.id) : order;
+      });
+      if (mapped.map((item) => item.id).toSet().length != mapped.length ||
+          mapped.map((item) => item.operationId).toSet().length != mapped.length ||
+          mapped.map((item) => item.code).toSet().length != mapped.length) {
+        throw const FormatException('Duplicate redemption ID, operation or code.');
+      }
+      _requireSession();
+      _redemptions = List.unmodifiable(mapped);
+      _redemptionLoaded = true;
+    } catch (error) {
+      if (sessionActive) {
+        _clearRedemptions();
+        _redemptionError = error;
+      }
+      rethrow;
+    } finally {
+      if (sessionActive) {
+        _redemptionLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<List<PersistentRedemption>> fetchOwnRedemptions() async {
+    await refreshOwnRedemptions();
+    _requireSession();
+    return redemptions;
   }
 
   Never _notReady(String operation) {
