@@ -7,6 +7,7 @@ class CollectionPoint {
   final double? latitude;
   final double? longitude;
   final List<String> acceptedMaterials;
+  final bool isActive;
 
   const CollectionPoint({
     this.id = '',
@@ -16,6 +17,7 @@ class CollectionPoint {
     required this.note,
     this.latitude,
     this.longitude,
+    this.isActive = true,
     this.acceptedMaterials = const ['Plastic', 'Paper', 'Glass', 'Metal'],
   });
 
@@ -35,6 +37,7 @@ class CollectionPoint {
     double? latitude,
     double? longitude,
     List<String>? acceptedMaterials,
+    bool? isActive,
     bool clearCoordinates = false,
   }) {
     return CollectionPoint(
@@ -46,6 +49,7 @@ class CollectionPoint {
       latitude: clearCoordinates ? null : latitude ?? this.latitude,
       longitude: clearCoordinates ? null : longitude ?? this.longitude,
       acceptedMaterials: acceptedMaterials ?? this.acceptedMaterials,
+      isActive: isActive ?? this.isActive,
     );
   }
 }
