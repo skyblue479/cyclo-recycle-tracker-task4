@@ -19,8 +19,12 @@ abstract interface class FirestoreUserSource {
   Future<CatalogueDocument?> readOwnProfile(String uid);
 }
 
+abstract interface class FirestoreRecordSource {
+  Future<List<CatalogueDocument>> readOwnRecords(String uid);
+}
+
 class FirebaseCatalogueSource
-    implements FirestoreCatalogueSource, FirestoreUserSource {
+    implements FirestoreCatalogueSource, FirestoreUserSource, FirestoreRecordSource {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -65,5 +69,24 @@ class FirebaseCatalogueSource
     }
     final data = snapshot.data();
     return data == null ? null : CatalogueDocument(snapshot.id, data);
+  }
+
+  @override
+  Future<List<CatalogueDocument>> readOwnRecords(String uid) async {
+    if (currentUid != uid || uid.isEmpty || uid.contains('/')) {
+      throw StateError('Only the current user records can be read.');
+    }
+    final snapshot = await _db.collection('records')
+        .where('user_id', isEqualTo: uid)
+        .where('is_deleted', isEqualTo: false)
+        .orderBy('created_at', descending: true)
+        .get(const GetOptions(source: Source.server));
+    if (currentUid != uid || snapshot.metadata.isFromCache ||
+        snapshot.metadata.hasPendingWrites) {
+      throw StateError('Server-confirmed records for current session required.');
+    }
+    return snapshot.docs
+        .map((doc) => CatalogueDocument(doc.id, doc.data()))
+        .toList(growable: false);
   }
 }
