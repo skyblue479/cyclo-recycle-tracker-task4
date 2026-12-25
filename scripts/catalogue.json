@@ -1,0 +1,240 @@
+[
+  {
+    "collection": "materials",
+    "id": "MAT-001",
+    "data": {
+      "name": "Plastic",
+      "points_per_kg": 10,
+      "is_active": true,
+      "rm_per_kg": null,
+      "co2_kg_per_kg": null
+    }
+  },
+  {
+    "collection": "materials",
+    "id": "MAT-002",
+    "data": {
+      "name": "Paper",
+      "points_per_kg": 5,
+      "is_active": true,
+      "rm_per_kg": null,
+      "co2_kg_per_kg": null
+    }
+  },
+  {
+    "collection": "materials",
+    "id": "MAT-003",
+    "data": {
+      "name": "Glass",
+      "points_per_kg": 8,
+      "is_active": true,
+      "rm_per_kg": null,
+      "co2_kg_per_kg": null
+    }
+  },
+  {
+    "collection": "materials",
+    "id": "MAT-004",
+    "data": {
+      "name": "Metal",
+      "points_per_kg": 15,
+      "is_active": true,
+      "rm_per_kg": null,
+      "co2_kg_per_kg": null
+    }
+  },
+  {
+    "collection": "recycling_centres",
+    "id": "CTR-001",
+    "data": {
+      "name": "Tzu Chi Recycling Centre - Sungai Chua",
+      "address": "332, Kampung Baru Sungai Chua, Jalan 10, 43000 Kajang, Selangor",
+      "operating_hours": "Please contact the centre or check its latest listing.",
+      "note": "Community recycling point. Confirm accepted materials before visiting.",
+      "latitude": null,
+      "longitude": null,
+      "accepted_material_ids": [
+        "MAT-001",
+        "MAT-002",
+        "MAT-003",
+        "MAT-004"
+      ],
+      "is_active": true
+    }
+  },
+  {
+    "collection": "recycling_centres",
+    "id": "CTR-002",
+    "data": {
+      "name": "Asajaya Recycling Centre - Kajang",
+      "address": "2, Jalan Asa 11, Taman Asa Jaya, 43000 Kajang, Selangor",
+      "operating_hours": "Listed hours: Tuesday 9am–11am, Thursday 9am–12pm, Friday 7pm–8:30pm.",
+      "note": "Community recycling point. Confirm accepted materials and hours before visiting.",
+      "latitude": null,
+      "longitude": null,
+      "accepted_material_ids": [
+        "MAT-001",
+        "MAT-002",
+        "MAT-003",
+        "MAT-004"
+      ],
+      "is_active": true
+    }
+  },
+  {
+    "collection": "vouchers",
+    "id": "VCH-001",
+    "data": {
+      "name": "RM5 Reusable Essentials Voucher",
+      "merchant": "Eco-Shop (Demo Merchant)",
+      "category": "Eco-Friendly",
+      "description": "RM5 off selected reusable bags, bottles and food containers.",
+      "terms": "Prototype voucher only. Suggested for selected reusable and eco-friendly products. Not valid for real purchases. Eco-Shop is shown as an illustrative merchant; no official partnership is claimed.",
+      "points_cost": 200,
+      "is_active": true
+    }
+  },
+  {
+    "collection": "vouchers",
+    "id": "VCH-002",
+    "data": {
+      "name": "RM8 Green Living Voucher",
+      "merchant": "Eco-Shop (Demo Merchant)",
+      "category": "Eco-Friendly",
+      "description": "RM8 off selected green-living essentials.",
+      "terms": "Prototype voucher only. Suggested for selected green-living products. Not valid for real purchases. No official merchant partnership is claimed.",
+      "points_cost": 320,
+      "is_active": true
+    }
+  },
+  {
+    "collection": "vouchers",
+    "id": "VCH-003",
+    "data": {
+      "name": "10% Reusable Items Discount",
+      "merchant": "MR.DIY (Demo Merchant)",
+      "category": "Eco-Friendly",
+      "description": "10% off selected reusable household items.",
+      "terms": "Prototype voucher only. Suggested for selected reusable household items. Not valid for real purchases. MR.DIY is shown as an illustrative merchant; no official partnership is claimed.",
+      "points_cost": 300,
+      "is_active": true
+    }
+  },
+  {
+    "collection": "vouchers",
+    "id": "VCH-004",
+    "data": {
+      "name": "RM10 Home Essentials Voucher",
+      "merchant": "MR.DIY (Demo Merchant)",
+      "category": "Eco-Friendly",
+      "description": "RM10 off selected household essentials.",
+      "terms": "Prototype voucher only. Suggested for selected household essentials. Not valid for real purchases. No official merchant partnership is claimed.",
+      "points_cost": 550,
+      "is_active": true
+    }
+  },
+  {
+    "collection": "vouchers",
+    "id": "VCH-005",
+    "data": {
+      "name": "RM10 Green Living Voucher",
+      "merchant": "Ninso (Demo Merchant)",
+      "category": "Eco-Friendly",
+      "description": "RM10 off selected household and reusable products.",
+      "terms": "Prototype voucher only. Suggested for selected household and reusable products. Not valid for real purchases. Ninso is shown as an illustrative merchant; no official partnership is claimed.",
+      "points_cost": 500,
+      "is_active": true
+    }
+  },
+  {
+    "collection": "vouchers",
+    "id": "VCH-006",
+    "data": {
+      "name": "RM15 Everyday Essentials Voucher",
+      "merchant": "Ninso (Demo Merchant)",
+      "category": "Eco-Friendly",
+      "description": "RM15 off selected everyday essentials.",
+      "terms": "Prototype voucher only. Suggested for selected everyday essentials. Not valid for real purchases. No official merchant partnership is claimed.",
+      "points_cost": 700,
+      "is_active": true
+    }
+  },
+  {
+    "collection": "vouchers",
+    "id": "VCH-007",
+    "data": {
+      "name": "RM5 Beverage Voucher",
+      "merchant": "ZUS Coffee (Demo Merchant)",
+      "category": "Food & Beverage",
+      "description": "RM5 off one selected beverage.",
+      "terms": "Prototype voucher only. Suggested for one selected beverage. Not valid at ZUS Coffee outlets or in its app. No official merchant partnership is claimed.",
+      "points_cost": 350,
+      "is_active": true
+    }
+  },
+  {
+    "collection": "vouchers",
+    "id": "VCH-008",
+    "data": {
+      "name": "RM8 Coffee Treat Voucher",
+      "merchant": "ZUS Coffee (Demo Merchant)",
+      "category": "Food & Beverage",
+      "description": "RM8 off a selected coffee order.",
+      "terms": "Prototype voucher only. Not valid at ZUS Coffee outlets or in its app. No official merchant partnership is claimed.",
+      "points_cost": 520,
+      "is_active": true
+    }
+  },
+  {
+    "collection": "vouchers",
+    "id": "VCH-009",
+    "data": {
+      "name": "RM3 Tealive Treat",
+      "merchant": "Tealive (Demo Merchant)",
+      "category": "Food & Beverage",
+      "description": "RM3 off one selected drink.",
+      "terms": "Prototype voucher only. Suggested for one selected drink. Not valid at Tealive outlets or in its app. No official merchant partnership is claimed.",
+      "points_cost": 250,
+      "is_active": true
+    }
+  },
+  {
+    "collection": "vouchers",
+    "id": "VCH-010",
+    "data": {
+      "name": "RM6 Tea Time Voucher",
+      "merchant": "Tealive (Demo Merchant)",
+      "category": "Food & Beverage",
+      "description": "RM6 off selected drinks.",
+      "terms": "Prototype voucher only. Not valid at Tealive outlets or in its app. No official merchant partnership is claimed.",
+      "points_cost": 420,
+      "is_active": true
+    }
+  },
+  {
+    "collection": "vouchers",
+    "id": "VCH-011",
+    "data": {
+      "name": "RM5 Personal Care Voucher",
+      "merchant": "Watsons (Demo Merchant)",
+      "category": "Lifestyle",
+      "description": "RM5 off selected personal care products.",
+      "terms": "Prototype voucher only. Suggested for selected personal care products. Not valid at Watsons stores or in its app. No official merchant partnership is claimed.",
+      "points_cost": 400,
+      "is_active": true
+    }
+  },
+  {
+    "collection": "vouchers",
+    "id": "VCH-012",
+    "data": {
+      "name": "RM10 Wellness Essentials Voucher",
+      "merchant": "Watsons (Demo Merchant)",
+      "category": "Lifestyle",
+      "description": "RM10 off selected wellness essentials.",
+      "terms": "Prototype voucher only. Suggested for selected wellness essentials. Not valid at Watsons stores or in its app. No official merchant partnership is claimed.",
+      "points_cost": 650,
+      "is_active": true
+    }
+  }
+]
