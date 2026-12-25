@@ -14,7 +14,13 @@ abstract interface class FirestoreCatalogueSource {
   Future<List<CatalogueDocument>> readCollection(String collection);
 }
 
-class FirebaseCatalogueSource implements FirestoreCatalogueSource {
+/// Separate capability keeps catalogue-only test sources compatible.
+abstract interface class FirestoreUserSource {
+  Future<CatalogueDocument?> readOwnProfile(String uid);
+}
+
+class FirebaseCatalogueSource
+    implements FirestoreCatalogueSource, FirestoreUserSource {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -43,5 +49,21 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource {
     return snapshot.docs
         .map((doc) => CatalogueDocument(doc.id, doc.data()))
         .toList(growable: false);
+  }
+
+  @override
+  Future<CatalogueDocument?> readOwnProfile(String uid) async {
+    if (currentUid != uid || uid.isEmpty || uid.contains('/')) {
+      throw StateError('Only the current user profile can be read.');
+    }
+    final snapshot = await _db.collection('users').doc(uid).get(
+      const GetOptions(source: Source.server),
+    );
+    if (currentUid != uid || snapshot.metadata.isFromCache ||
+        snapshot.metadata.hasPendingWrites) {
+      throw StateError('Server-confirmed profile for current session required.');
+    }
+    final data = snapshot.data();
+    return data == null ? null : CatalogueDocument(snapshot.id, data);
   }
 }
