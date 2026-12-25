@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:firebase_auth/firebase_auth.dart' show User, FirebaseAuthException;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter/widgets.dart' show WidgetsFlutterBinding;
@@ -15,6 +17,7 @@ import 'models/collection_point.dart';
 import 'models/recycle_record.dart';
 import 'models/user.dart';
 import 'services/cyclo_repository.dart';
+import 'services/firebase_identity_service.dart';
 import 'services/in_memory_cyclo_repository.dart';
 
 Future<void> main() async {
@@ -24,7 +27,10 @@ Future<void> main() async {
   );
   debugPrint('Firebase initialized: ${app.options.projectId}');
 
-  runApp(const CycloApp());
+  final identityService = FirebaseIdentityService();
+  // C4 requires explicit sign-in at startup; session restoration is C7.
+  await identityService.signOut();
+  runApp(CycloApp(identityService: identityService));
   if (kIsWeb) {
     SemanticsBinding.instance.ensureSemantics();
   }
@@ -77,18 +83,61 @@ class RedemptionRecord {
 
 
 class CycloApp extends StatefulWidget {
-  const CycloApp({super.key});
+  // Null only for the isolated legacy baseline and widget tests.
+  final FirebaseIdentityService? identityService;
+  const CycloApp({super.key, this.identityService});
 
   @override
   State<CycloApp> createState() => _CycloAppState();
 }
 
 class _CycloAppState extends State<CycloApp> {
-  final CycloRepository repository = InMemoryCycloRepository();
+  late final CycloRepository repository = InMemoryCycloRepository(
+    includeDemoAccounts: widget.identityService == null,
+  );
   final Map<String, CycloUser> accounts = {};
+  final _messengerKey = GlobalKey<ScaffoldMessengerState>();
+  StreamSubscription<User?>? _authSubscription;
   CycloUser? currentUser;
 
+  @override
+  void initState() {
+    super.initState();
+    _authSubscription = widget.identityService?.authChanges.listen((user) {
+      if (mounted && currentUser != null && user?.uid != currentUser!.uid) {
+        setState(() => currentUser = null);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _authSubscription?.cancel();
+    repository.dispose();
+    super.dispose();
+  }
+
+  Future<void> _logout() async {
+    try {
+      await widget.identityService?.signOut();
+      if (mounted) setState(() => currentUser = null);
+    } catch (_) {
+      _messengerKey.currentState?.showSnackBar(
+        const SnackBar(content: Text('Unable to sign out. Please retry.')),
+      );
+    }
+  }
+
   Future<void> _handleAuthenticated(CycloUser user) async {
+    final service = widget.identityService;
+    if (service != null) {
+      if (user.uid == null || service.currentUser?.uid != user.uid) {
+        throw StateError('Authentication session changed.');
+      }
+      // No legacy password or account copy. The profile already lives in Firestore.
+      if (mounted) setState(() => currentUser = user);
+      return;
+    }
     final existing = repository.users.where(
       (item) => item.username.toLowerCase() == user.username.toLowerCase(),
     );
@@ -104,6 +153,7 @@ class _CycloAppState extends State<CycloApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      scaffoldMessengerKey: _messengerKey,
       debugShowCheckedModeBanner: false,
       title: 'Cyclo - Recycle Points Tracker',
       theme: ThemeData(
@@ -121,11 +171,13 @@ class _CycloAppState extends State<CycloApp> {
               accounts: accounts,
               repository: repository,
               onAuthenticated: _handleAuthenticated,
+              identityService: widget.identityService,
             )
           : MainNavigation(
               repository: repository,
               user: currentUser!,
-              onLogout: () => setState(() => currentUser = null),
+              onLogout: _logout,
+              firebaseIdentityOnly: widget.identityService != null,
             ),
     );
   }
@@ -135,12 +187,14 @@ class CycloAuthScreen extends StatefulWidget {
   final Map<String, CycloUser> accounts;
   final CycloRepository repository;
   final Future<void> Function(CycloUser) onAuthenticated;
+  final FirebaseIdentityService? identityService;
 
   const CycloAuthScreen({
     super.key,
     required this.accounts,
     required this.repository,
     required this.onAuthenticated,
+    this.identityService,
   });
 
   @override
@@ -170,11 +224,134 @@ class _CycloAuthScreenState extends State<CycloAuthScreen> {
     super.dispose();
   }
 
+  Future<CycloIdentity?> _completeMissingProfile(FirebaseIdentityService service) async {
+    if (!mounted) return null;
+    String name = '';
+    String username = '';
+    final key = GlobalKey<FormState>();
+    final result = await showDialog<List<String>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Complete your profile'),
+        content: Form(
+          key: key,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Your login exists, but your profile has not been saved.'),
+                TextFormField(
+                  decoration: const InputDecoration(labelText: 'Full name'),
+                  onChanged: (value) => name = value,
+                  validator: (value) => value == null || value.trim().isEmpty ||
+                      value.trim().length > 100 ? 'Enter a name (1–100 characters).' : null,
+                ),
+                TextFormField(
+                  decoration: const InputDecoration(labelText: 'Username'),
+                  onChanged: (value) => username = value,
+                  validator: (value) {
+                    try {
+                      FirebaseIdentityService.validateProfile('Name', value ?? '');
+                      return null;
+                    } on ArgumentError {
+                      return 'Use 3–30 letters, digits, underscores or hyphens.';
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              if (key.currentState?.validate() == true) {
+                Navigator.pop(dialogContext, [name, username]);
+              }
+            },
+            child: const Text('Save profile'),
+          ),
+        ],
+      ),
+    );
+    if (result == null) return null;
+    return service.completeProfile(fullName: result[0], username: result[1]);
+  }
+
+  Future<void> _submitFirebase(FirebaseIdentityService service) async {
+    final registering = isRegister;
+    final identifier = _usernameController.text.trim();
+    final email = _emailController.text.trim().toLowerCase();
+    final name = _nameController.text.trim();
+    final password = _passwordController.text;
+    bool authenticated = false;
+    try {
+      CycloIdentity? profile;
+      if (registering) {
+        FirebaseIdentityService.validateProfile(name, identifier);
+        await service.registerCredentials(email, password);
+        authenticated = true;
+        profile = await service.completeProfile(fullName: name, username: identifier);
+      } else {
+        await service.signIn(identifier, password);
+        authenticated = true;
+        profile = await service.loadProfile();
+        profile ??= await _completeMissingProfile(service);
+      }
+      if (profile == null || !mounted) {
+        await service.signOut();
+        return;
+      }
+      // Only identity attributes are mapped to the old UI model.
+      await widget.onAuthenticated(CycloUser(
+        uid: profile.uid,
+        fullName: profile.fullName,
+        username: profile.username,
+        email: profile.email,
+        password: '',
+      ));
+    } catch (error) {
+      if (authenticated) {
+        try { await service.signOut(); } catch (_) { /* fail closed in UI */ }
+      }
+      String message = 'Unable to complete authentication. Please retry.';
+      if (error is FirebaseAuthException) {
+        message = switch (error.code) {
+          'email-already-in-use' => 'Email already registered. Sign in to complete any missing profile.',
+          'invalid-email' => 'Enter a valid email address.',
+          'weak-password' => 'Choose a stronger password.',
+          'invalid-credential' || 'wrong-password' || 'user-not-found' => 'Incorrect email or password.',
+          'too-many-requests' => 'Too many attempts. Try again later.',
+          _ => message,
+        };
+      } else if (error is ArgumentError) {
+        message = 'Check your full name and username (3–30 valid characters).';
+      } else if (authenticated) {
+        message = 'Profile could not be loaded or saved. Sign in again and choose another username if needed.';
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+      }
+    } finally {
+      if (mounted) {
+        _passwordController.clear();
+        _confirmPasswordController.clear();
+      }
+    }
+  }
+
   Future<void> submit() async {
     if (_isSubmitting || _formKey.currentState?.validate() != true) return;
 
     setState(() => _isSubmitting = true);
     try {
+      final service = widget.identityService;
+      if (service != null) {
+        await _submitFirebase(service);
+        return;
+      }
       final username = _usernameController.text.trim();
       final email = _emailController.text.trim().toLowerCase();
       final password = _passwordController.text;
@@ -348,12 +525,16 @@ class _CycloAuthScreenState extends State<CycloAuthScreen> {
                     TextFormField(
                       controller: _usernameController,
                       decoration: fieldDecoration(
-                        isRegister ? 'Username' : 'Username or email',
+                        isRegister ? 'Username' : widget.identityService != null ? 'Email address' : 'Username or email',
                         Icons.person_outline,
                       ),
                       validator: (value) {
                         if (value == null || value.trim().isEmpty) {
                           return 'Please enter your username or email.';
+                        }
+                        if (widget.identityService != null && !isRegister &&
+                            !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value.trim())) {
+                          return 'Please enter a valid email address.';
                         }
                         if (isRegister && value.trim().contains(' ')) {
                           return 'Username cannot contain spaces.';
@@ -472,7 +653,7 @@ class _CycloAuthScreenState extends State<CycloAuthScreen> {
                           style: const TextStyle(color: Colors.grey),
                         ),
                         TextButton(
-                          onPressed: () => setState(() {
+                          onPressed: _isSubmitting ? null : () => setState(() {
                             isRegister = !isRegister;
                             _formKey.currentState?.reset();
                           }),
@@ -487,10 +668,12 @@ class _CycloAuthScreenState extends State<CycloAuthScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    const Text(
-                      'Student prototype: account details are kept temporarily in app memory. Do not use a real or reused password. Secure database authentication will be added during system integration.',
+                    Text(
+                      widget.identityService != null
+                          ? 'Firebase identity enabled. Sign in with email. Use a unique test password; recycling data integration is pending.'
+                          : 'Student prototype: account details are kept temporarily in app memory. Do not use a real or reused password. Secure database authentication will be added during system integration.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.grey, fontSize: 11),
+                      style: const TextStyle(color: Colors.grey, fontSize: 11),
                     ),
                   ],
                 ),
@@ -507,12 +690,14 @@ class MainNavigation extends StatefulWidget {
   final CycloRepository repository;
   final CycloUser user;
   final VoidCallback onLogout;
+  final bool firebaseIdentityOnly;
 
   const MainNavigation({
     super.key,
     required this.repository,
     required this.user,
     required this.onLogout,
+    this.firebaseIdentityOnly = false,
   });
 
   @override
@@ -712,6 +897,9 @@ class _MainNavigationState extends State<MainNavigation> {
     required Uint8List evidence,
     String? evidenceName,
   }) async {
+    if (widget.firebaseIdentityOnly) {
+      throw StateError('Persistent submissions will be enabled after repository integration.');
+    }
     await widget.repository.createSubmission(
       userId: widget.user.username,
       userName: widget.user.fullName,
@@ -725,6 +913,12 @@ class _MainNavigationState extends State<MainNavigation> {
   }
 
   void openAdminPortal() {
+    if (widget.firebaseIdentityOnly) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Secure admin authentication is not enabled yet.')),
+      );
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => AdminLoginScreen(repository: widget.repository),
@@ -733,6 +927,12 @@ class _MainNavigationState extends State<MainNavigation> {
   }
 
   void redeemVoucher(Voucher voucher) {
+    if (widget.firebaseIdentityOnly) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Persistent voucher redemption is not enabled yet.')),
+      );
+      return;
+    }
     if (totalPoints < voucher.points) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Not enough points to redeem this voucher.')),
@@ -883,7 +1083,22 @@ class _MainNavigationState extends State<MainNavigation> {
                     ),
                   ],
                 ),
-              Expanded(child: pageStack),
+              Expanded(
+                child: widget.firebaseIdentityOnly
+                    ? Column(
+                        children: [
+                          const Material(
+                            color: lightGreen,
+                            child: Padding(
+                              padding: EdgeInsets.all(10),
+                              child: Text('Development preview: Firebase account active. Recycling data is not connected yet; submissions and admin access are disabled.'),
+                            ),
+                          ),
+                          Expanded(child: pageStack),
+                        ],
+                      )
+                    : pageStack,
+              ),
             ],
           ),
           bottomNavigationBar: isWide
