@@ -4,13 +4,13 @@ import 'dart:typed_data';
 import 'package:firebase_auth/firebase_auth.dart' show User, FirebaseAuthException;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
-import 'package:flutter/widgets.dart' show WidgetsFlutterBinding;
 import 'package:flutter/semantics.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'admin/admin_login_screen.dart';
+import 'admin/admin_dashboard_screen.dart';
 import 'firebase_options.dart';
 import 'models/app_notification.dart';
 import 'models/collection_point.dart';
@@ -99,13 +99,23 @@ class _CycloAppState extends State<CycloApp> {
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
   StreamSubscription<User?>? _authSubscription;
   CycloUser? currentUser;
+  String? _adminUid;
+  String? _adminName;
+  bool _showAdminLogin = false;
+  bool _switching = false;
 
   @override
   void initState() {
     super.initState();
     _authSubscription = widget.identityService?.authChanges.listen((user) {
-      if (mounted && currentUser != null && user?.uid != currentUser!.uid) {
-        setState(() => currentUser = null);
+      if (!mounted) return;
+      if ((currentUser != null && user?.uid != currentUser!.uid) ||
+          (_adminUid != null && user?.uid != _adminUid)) {
+        setState(() {
+          currentUser = null;
+          _adminUid = null;
+          _adminName = null;
+        });
       }
     });
   }
@@ -117,15 +127,40 @@ class _CycloAppState extends State<CycloApp> {
     super.dispose();
   }
 
-  Future<void> _logout() async {
+  Future<void> _switchMode(bool admin) async {
+    if (_switching) return;
+    _switching = true;
     try {
       await widget.identityService?.signOut();
-      if (mounted) setState(() => currentUser = null);
+      if (mounted) setState(() {
+        currentUser = null;
+        _adminUid = null;
+        _adminName = null;
+        _showAdminLogin = admin;
+      });
     } catch (_) {
       _messengerKey.currentState?.showSnackBar(
         const SnackBar(content: Text('Unable to sign out. Please retry.')),
       );
+    } finally {
+      _switching = false;
     }
+  }
+
+  Future<void> _logout() => _switchMode(false);
+
+  Future<void> _handleAdminAuthenticated(String uid, String name) async {
+    final service = widget.identityService;
+    if (service == null || service.currentUser?.uid != uid ||
+        !_showAdminLogin || _switching) {
+      throw StateError('Admin session changed.');
+    }
+    // The login screen already checked the active role on the server.
+    if (mounted) setState(() {
+      currentUser = null;
+      _adminUid = uid;
+      _adminName = name;
+    });
   }
 
   Future<void> _handleAuthenticated(CycloUser user) async {
@@ -166,19 +201,35 @@ class _CycloAppState extends State<CycloApp> {
           elevation: 0,
         ),
       ),
-      home: currentUser == null
-          ? CycloAuthScreen(
-              accounts: accounts,
+      home: _adminName != null
+          ? AdminDashboardScreen(
               repository: repository,
-              onAuthenticated: _handleAuthenticated,
-              identityService: widget.identityService,
+              adminName: _adminName!,
+              readOnlyPreview: true,
+              onFirebaseLogout: _logout,
             )
-          : MainNavigation(
-              repository: repository,
-              user: currentUser!,
-              onLogout: _logout,
-              firebaseIdentityOnly: widget.identityService != null,
-            ),
+          : _showAdminLogin && widget.identityService != null
+              ? AdminLoginScreen(
+                  repository: repository,
+                  identityService: widget.identityService,
+                  onAdminAuthenticated: _handleAdminAuthenticated,
+                  onBackToUser: () => _switchMode(false),
+                )
+              : currentUser == null
+                  ? CycloAuthScreen(
+                      accounts: accounts,
+                      repository: repository,
+                      onAuthenticated: _handleAuthenticated,
+                      identityService: widget.identityService,
+                      onAdminLogin: widget.identityService == null ? null : () => _switchMode(true),
+                    )
+                  : MainNavigation(
+                      repository: repository,
+                      user: currentUser!,
+                      onLogout: _logout,
+                      firebaseIdentityOnly: widget.identityService != null,
+                      onSecureAdminPortal: widget.identityService == null ? null : () => _switchMode(true),
+                    ),
     );
   }
 }
@@ -188,6 +239,7 @@ class CycloAuthScreen extends StatefulWidget {
   final CycloRepository repository;
   final Future<void> Function(CycloUser) onAuthenticated;
   final FirebaseIdentityService? identityService;
+  final VoidCallback? onAdminLogin;
 
   const CycloAuthScreen({
     super.key,
@@ -195,6 +247,7 @@ class CycloAuthScreen extends StatefulWidget {
     required this.repository,
     required this.onAuthenticated,
     this.identityService,
+    this.onAdminLogin,
   });
 
   @override
@@ -297,6 +350,15 @@ class _CycloAuthScreenState extends State<CycloAuthScreen> {
       } else {
         await service.signIn(identifier, password);
         authenticated = true;
+        if (await service.activeAdminDisplayName() != null) {
+          await service.signOut();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Use Admin Portal to sign in with an administrator account.')),
+            );
+          }
+          return;
+        }
         profile = await service.loadProfile();
         profile ??= await _completeMissingProfile(service);
       }
@@ -667,6 +729,12 @@ class _CycloAuthScreenState extends State<CycloAuthScreen> {
                         ),
                       ],
                     ),
+                    if (widget.onAdminLogin != null && !isRegister)
+                      TextButton.icon(
+                        onPressed: _isSubmitting ? null : widget.onAdminLogin,
+                        icon: const Icon(Icons.admin_panel_settings_outlined),
+                        label: const Text('Admin Portal'),
+                      ),
                     const SizedBox(height: 12),
                     Text(
                       widget.identityService != null
@@ -691,6 +759,7 @@ class MainNavigation extends StatefulWidget {
   final CycloUser user;
   final VoidCallback onLogout;
   final bool firebaseIdentityOnly;
+  final VoidCallback? onSecureAdminPortal;
 
   const MainNavigation({
     super.key,
@@ -698,6 +767,7 @@ class MainNavigation extends StatefulWidget {
     required this.user,
     required this.onLogout,
     this.firebaseIdentityOnly = false,
+    this.onSecureAdminPortal,
   });
 
   @override
@@ -914,9 +984,21 @@ class _MainNavigationState extends State<MainNavigation> {
 
   void openAdminPortal() {
     if (widget.firebaseIdentityOnly) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Secure admin authentication is not enabled yet.')),
-      );
+      final switchPortal = widget.onSecureAdminPortal;
+      if (switchPortal == null) return;
+      showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Switch to Admin Portal?'),
+          content: const Text('Your current user session will be signed out. Sign in with your administrator account to continue.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Continue')),
+          ],
+        ),
+      ).then((confirmed) {
+        if (mounted && confirmed == true) switchPortal();
+      });
       return;
     }
     Navigator.of(context).push(
@@ -1091,7 +1173,7 @@ class _MainNavigationState extends State<MainNavigation> {
                             color: lightGreen,
                             child: Padding(
                               padding: EdgeInsets.all(10),
-                              child: Text('Development preview: Firebase account active. Recycling data is not connected yet; submissions and admin access are disabled.'),
+                              child: Text('Development preview: Firebase account active. Recycling data is not connected yet; submissions and redemptions are disabled.'),
                             ),
                           ),
                           Expanded(child: pageStack),
