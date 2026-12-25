@@ -1,0 +1,85 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    // Admin documents are provisioned through trusted IAM/console access.
+    // Clients cannot create or modify them, including their own.
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.is_active == true;
+    }
+
+    // B7 bootstrap policy: read-only for application clients.
+    // All mutations remain denied until scoped write rules and transaction
+    // invariants are implemented and tested. IAM-authorized server/console
+    // operations bypass these client rules and must be controlled separately.
+    match /users/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+
+      match /notification_states/{notificationId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+    }
+
+    match /admins/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /materials/{materialId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    match /recycling_centres/{centreId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    match /vouchers/{voucherId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    match /records/{recordId} {
+      allow read: if isAdmin() ||
+        (signedIn() && resource.data.user_id == request.auth.uid
+          && resource.data.is_deleted == false);
+      allow write: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isAdmin() ||
+        (signedIn() && (resource.data.recipient_uid == request.auth.uid
+          || resource.data.recipient_uid == null));
+      allow write: if false;
+    }
+
+    match /redemptions/{redemptionId} {
+      allow read: if isAdmin() ||
+        (signedIn() && resource.data.user_id == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /usernames/{normalizedUsername} {
+      allow read, write: if false;
+    }
+
+    // Default deny for unknown collections and subcollections.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
