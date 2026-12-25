@@ -17,6 +17,7 @@ import 'firestore_catalogue_mapper.dart';
 import 'firestore_catalogue_source.dart';
 import 'firestore_user_mapper.dart';
 import 'firestore_record_mapper.dart';
+import 'firestore_notification_mapper.dart';
 
 /// One repository per authenticated session. Catalogue and own-profile reads.
 /// No inheritance from the demo repository; no local mutation fallback.
@@ -80,6 +81,23 @@ class FirestoreCycloRepository extends CycloRepository {
     _historyLoaded = false;
   }
 
+  List<PersistentNotification> _inbox = const [];
+  Future<void>? _inboxPending;
+  bool _inboxLoading = false;
+  bool _inboxLoaded = false;
+  Object? _inboxError;
+
+  List<PersistentNotification> get inbox => sessionActive ? _inbox : const [];
+  bool get isInboxLoading => sessionActive && _inboxLoading;
+  bool get isInboxLoaded => sessionActive && _inboxLoaded;
+  Object? get inboxError => sessionActive ? _inboxError : null;
+  int get unreadNotificationCount => inbox.where((item) => !item.isRead).length;
+
+  void _clearInbox() {
+    _inbox = const [];
+    _inboxLoaded = false;
+  }
+
   bool get sessionActive =>
       !_disposed && !_invalidated && _source.currentUid == sessionUid;
   bool get isLoading => sessionActive && _loading;
@@ -105,6 +123,9 @@ class FirestoreCycloRepository extends CycloRepository {
     _profile = null;
     _profileError = null;
     _profileLoading = false;
+    _inboxLoading = false;
+    _inboxError = null;
+    _clearInbox();
     _historyLoading = false;
     _historyError = null;
     _clearHistory();
@@ -119,6 +140,8 @@ class FirestoreCycloRepository extends CycloRepository {
   @override
   void dispose() {
     _disposed = true;
+    _clearInbox();
+    _inboxError = null;
     _clearHistory();
     _historyError = null;
     _profile = null;
@@ -322,6 +345,44 @@ class FirestoreCycloRepository extends CycloRepository {
     }
   }
 
+  Future<void> refreshOwnNotifications() {
+    _requireSession();
+    if (_source is! FirestoreNotificationSource) {
+      throw UnsupportedError('Inbox reads require a notification data source.');
+    }
+    return _inboxPending ??= Future<void>.microtask(_loadOwnNotifications)
+        .whenComplete(() { _inboxPending = null; });
+  }
+
+  Future<void> _loadOwnNotifications() async {
+    _requireSession();
+    _clearInbox();
+    _inboxLoading = true;
+    _inboxError = null;
+    notifyListeners();
+    try {
+      _requireSession();
+      final docs = await (_source as FirestoreNotificationSource)
+          .readOwnNotifications(sessionUid);
+      _requireSession();
+      final mapped = FirestoreNotificationMapper.merge(docs, ownerUid: sessionUid);
+      _requireSession();
+      _inbox = mapped;
+      _inboxLoaded = true;
+    } catch (error) {
+      if (sessionActive) {
+        _clearInbox();
+        _inboxError = error;
+      }
+      rethrow;
+    } finally {
+      if (sessionActive) {
+        _inboxLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
   Never _notReady(String operation) {
     _requireSession();
     throw UnsupportedError('$operation is not enabled in the current repository slice.');
@@ -333,7 +394,9 @@ class FirestoreCycloRepository extends CycloRepository {
     history.map((record) => record.toLegacyRecord()),
   );
   @override
-  List<AppNotification> get notifications => const [];
+  List<AppNotification> get notifications => List.unmodifiable(
+    inbox.map((item) => item.toLegacy()),
+  );
   @override
   List<CycloUser> get users {
     final profile = currentProfile;
@@ -346,7 +409,8 @@ class FirestoreCycloRepository extends CycloRepository {
   List<RecycleRecord> recordsForUser(String userId) =>
       sessionActive && userId == sessionUid ? records : const [];
   @override
-  List<AppNotification> notificationsForUser(String userId) => const [];
+  List<AppNotification> notificationsForUser(String userId) =>
+      sessionActive && userId == sessionUid ? notifications : const [];
   @override
   RecycleRecord? recordById(String id) {
     for (final record in history) {
@@ -367,8 +431,11 @@ class FirestoreCycloRepository extends CycloRepository {
     return records;
   }
   @override
-  Future<List<AppNotification>> fetchNotifications() async =>
-      _notReady('fetchNotifications');
+  Future<List<AppNotification>> fetchNotifications() async {
+    await refreshOwnNotifications();
+    _requireSession();
+    return notifications;
+  }
   @override
   Future<List<CycloUser>> fetchUsers() async => _notReady('fetchUsers');
   @override
