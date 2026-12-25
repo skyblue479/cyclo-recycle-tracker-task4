@@ -836,7 +836,9 @@ class _MainNavigationState extends State<MainNavigation> {
                   selectedIndex: selectedIndex,
                   onDestinationSelected: (index) =>
                       setState(() => selectedIndex = index),
-                  labelType: NavigationRailLabelType.all,
+                  labelType: constraints.maxWidth >= 1200
+                      ? NavigationRailLabelType.none
+                      : NavigationRailLabelType.all,
                   extended: constraints.maxWidth >= 1200,
                   indicatorColor: lightGreen,
                   destinations: const [
