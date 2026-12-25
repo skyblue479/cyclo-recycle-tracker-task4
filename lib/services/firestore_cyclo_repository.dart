@@ -1,0 +1,313 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+
+import '../models/admin_account.dart';
+import '../models/app_notification.dart';
+import '../models/collection_point.dart';
+import '../models/material_item.dart';
+import '../models/recycle_record.dart';
+import '../models/user.dart';
+import '../models/voucher_item.dart';
+import 'cyclo_repository.dart';
+import 'firestore_catalogue_mapper.dart';
+import 'firestore_catalogue_source.dart';
+
+/// One repository per authenticated session. D3/D4: catalogue reads only.
+/// No inheritance from the demo repository; no local mutation fallback.
+class FirestoreCycloRepository extends CycloRepository {
+  FirestoreCycloRepository({
+    FirebaseAuth? auth,
+    FirebaseFirestore? firestore,
+  }) : this.withSource(FirebaseCatalogueSource(auth: auth, firestore: firestore));
+
+  FirestoreCycloRepository.withSource(this._source) {
+    final uid = _source.currentUid;
+    if (uid == null || uid.isEmpty) {
+      throw StateError('An authenticated session is required.');
+    }
+    sessionUid = uid;
+    _subscription = _source.uidChanges.listen(
+      (uid) {
+        if (uid != sessionUid) _invalidate();
+      },
+      onError: (Object error) => _invalidate(),
+      onDone: _invalidate,
+    );
+  }
+
+  final FirestoreCatalogueSource _source;
+  late final String sessionUid;
+  late final StreamSubscription<String?> _subscription;
+  bool _invalidated = false;
+  bool _disposed = false;
+  bool _loading = false;
+  bool _loaded = false;
+  Object? _error;
+  Future<void>? _pending;
+  List<MaterialItem> _materials = const [];
+  List<CollectionPoint> _centres = const [];
+  List<VoucherItem> _vouchers = const [];
+
+  bool get sessionActive =>
+      !_disposed && !_invalidated && _source.currentUid == sessionUid;
+  bool get isLoading => sessionActive && _loading;
+  bool get isLoaded => sessionActive && _loaded;
+  Object? get loadError => sessionActive ? _error : null;
+
+  void _requireSession() {
+    if (!sessionActive) throw StateError('Repository session ended.');
+  }
+
+  void _clear() {
+    _materials = const [];
+    _centres = const [];
+    _vouchers = const [];
+    _loaded = false;
+  }
+
+  void _invalidate() {
+    if (_disposed || _invalidated) return;
+    _invalidated = true;
+    _loading = false;
+    _error = null;
+    _clear();
+    notifyListeners();
+  }
+
+  /// Call on explicit logout or role/route changes, before switching accounts.
+  /// An invalidated repository cannot be reused, even for the same UID.
+  void invalidateSession() => _invalidate();
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _clear();
+    unawaited(_subscription.cancel());
+    super.dispose();
+  }
+
+  @override
+  List<MaterialItem> get materials => sessionActive ? _materials : const [];
+
+  @override
+  List<CollectionPoint> get centres => sessionActive ? _centres : const [];
+
+  List<VoucherItem> get vouchers => sessionActive ? _vouchers : const [];
+
+  @override
+  Map<String, int> get materialRates => Map.unmodifiable({
+    for (final item in materials.where((item) => item.isActive))
+      item.name: item.pointsPerKg,
+  });
+
+  @override
+  MaterialItem? materialByName(String name) {
+    for (final item in materials) {
+      if (item.name == name && item.isActive) return item;
+    }
+    return null;
+  }
+
+  /// Coalesce concurrent refreshes; publish only a complete validated catalogue.
+  Future<void> refreshCatalogue() {
+    _requireSession();
+    return _pending ??= Future<void>.microtask(_loadCatalogue).whenComplete(() {
+      _pending = null;
+    });
+  }
+
+  Future<void> _loadCatalogue() async {
+    _requireSession();
+    _loading = true;
+    _error = null;
+    notifyListeners();
+    try {
+      _requireSession();
+      final results = await Future.wait([
+        _source.readCollection('materials'),
+        _source.readCollection('recycling_centres'),
+        _source.readCollection('vouchers'),
+      ]);
+      _requireSession();
+      final mappedMaterials = results[0].map(
+        (doc) => FirestoreCatalogueMapper.material(doc.id, doc.data),
+      ).toList()..sort((a, b) => a.id.compareTo(b.id));
+      final byId = {for (final item in mappedMaterials) item.id: item};
+      final names = mappedMaterials.map((item) => item.name.trim().toLowerCase());
+      if (byId.length != mappedMaterials.length ||
+          names.toSet().length != mappedMaterials.length) {
+        throw const FormatException('Duplicate material ID or name.');
+      }
+      final mappedCentres = results[1].map(
+        (doc) => FirestoreCatalogueMapper.centre(doc.id, doc.data, byId),
+      ).toList()..sort((a, b) => a.id.compareTo(b.id));
+      final mappedVouchers = results[2].map(
+        (doc) => FirestoreCatalogueMapper.voucher(doc.id, doc.data),
+      ).toList()..sort((a, b) => a.id.compareTo(b.id));
+      _requireSession();
+      _materials = List.unmodifiable(mappedMaterials);
+      _centres = List.unmodifiable(mappedCentres);
+      _vouchers = List.unmodifiable(mappedVouchers);
+      _loaded = true;
+    } catch (error) {
+      if (sessionActive) {
+        _clear();
+        _error = error;
+      }
+      rethrow;
+    } finally {
+      if (sessionActive) {
+        _loading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  @override
+  Future<List<MaterialItem>> fetchMaterials() async {
+    await refreshCatalogue();
+    _requireSession();
+    return materials;
+  }
+
+  @override
+  Future<List<CollectionPoint>> fetchCentres() async {
+    await refreshCatalogue();
+    _requireSession();
+    return centres;
+  }
+
+  Future<List<VoucherItem>> fetchVouchers() async {
+    await refreshCatalogue();
+    _requireSession();
+    return vouchers;
+  }
+
+  @override
+  Future<MaterialItem?> fetchMaterialByName(String name) async {
+    await refreshCatalogue();
+    _requireSession();
+    return materialByName(name);
+  }
+
+  Never _notReady(String operation) {
+    _requireSession();
+    throw UnsupportedError('$operation is not enabled in D3/D4.');
+  }
+
+  // Deliberately empty caches until their authorized read paths are implemented.
+  @override
+  List<RecycleRecord> get records => const [];
+  @override
+  List<AppNotification> get notifications => const [];
+  @override
+  List<CycloUser> get users => const [];
+  @override
+  List<AdminAccount> get admins => const [];
+
+  @override
+  List<RecycleRecord> recordsForUser(String userId) => const [];
+  @override
+  List<AppNotification> notificationsForUser(String userId) => const [];
+  @override
+  RecycleRecord? recordById(String id) => null;
+
+  @override
+  Future<List<RecycleRecord>> fetchRecords() async => _notReady('fetchRecords');
+  @override
+  Future<List<RecycleRecord>> fetchRecordsForUser(String userId) async =>
+      _notReady('fetchRecordsForUser');
+  @override
+  Future<List<AppNotification>> fetchNotifications() async =>
+      _notReady('fetchNotifications');
+  @override
+  Future<List<CycloUser>> fetchUsers() async => _notReady('fetchUsers');
+  @override
+  Future<List<AdminAccount>> fetchAdmins() async => _notReady('fetchAdmins');
+  @override
+  Future<RecycleRecord?> fetchRecordById(String id) async =>
+      _notReady('fetchRecordById');
+
+  @override
+  AdminAccount? authenticateAdmin(String username, String password) =>
+      _notReady('Use FirebaseIdentityService for authentication');
+
+  @override
+  Future<void> createUser(CycloUser user) async => _notReady('createUser');
+  @override
+  Future<void> updateUser(CycloUser user) async => _notReady('updateUser');
+  @override
+  Future<void> deleteUser(String username) async => _notReady('deleteUser');
+  @override
+  Future<void> createAdmin(AdminAccount admin) async => _notReady('createAdmin');
+  @override
+  Future<void> updateAdmin(AdminAccount admin) async => _notReady('updateAdmin');
+  @override
+  Future<void> deleteAdmin(String username) async => _notReady('deleteAdmin');
+  @override
+  Future<void> createSubmission({
+    required String userId,
+    required String userName,
+    required String material,
+    required double weight,
+    required int estimatedPoints,
+    required String collectionPoint,
+    required List<int> evidence,
+    String? evidenceName,
+  }) async => _notReady('createSubmission');
+  @override
+  Future<void> approveSubmission({
+    required String recordId,
+    required String verifiedBy,
+    required double verifiedWeight,
+    required String verifiedMaterial,
+  }) async => _notReady('approveSubmission');
+  @override
+  Future<void> rejectSubmission({
+    required String recordId,
+    required String verifiedBy,
+    required String reason,
+  }) async => _notReady('rejectSubmission');
+  @override
+  Future<void> updateSubmission({
+    required String recordId,
+    required String verifiedBy,
+    required String material,
+    required double verifiedWeight,
+    required String collectionPoint,
+    required String status,
+    required String rejectionReason,
+    required String adminNotes,
+  }) async => _notReady('updateSubmission');
+  @override
+  Future<void> deleteSubmission(String recordId, {required String deletedBy})
+      async => _notReady('deleteSubmission');
+  @override
+  Future<void> createCentre(CollectionPoint centre) async =>
+      _notReady('createCentre');
+  @override
+  Future<void> updateCentre(CollectionPoint centre) async =>
+      _notReady('updateCentre');
+  @override
+  Future<void> deleteCentre(String centreId) async => _notReady('deleteCentre');
+  @override
+  Future<void> createMaterial(MaterialItem material) async =>
+      _notReady('createMaterial');
+  @override
+  Future<void> updateMaterial(MaterialItem material) async =>
+      _notReady('updateMaterial');
+  @override
+  Future<void> deleteMaterial(String materialId) async =>
+      _notReady('deleteMaterial');
+  @override
+  Future<void> sendAnnouncement({required String title, required String message})
+      async => _notReady('sendAnnouncement');
+  @override
+  Future<void> markNotificationRead(String notificationId) async =>
+      _notReady('markNotificationRead');
+  @override
+  Future<void> deleteNotification(String notificationId) async =>
+      _notReady('deleteNotification');
+}
