@@ -1,10 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cyclo_recycle_tracker/models/material_item.dart';
+import 'package:cyclo_recycle_tracker/services/firestore_catalogue_mapper.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import '../lib/models/material_item.dart';
-import '../lib/services/firestore_catalogue_mapper.dart';
 
 void main() {
   final seed = (jsonDecode(File('scripts/catalogue.json').readAsStringSync())
