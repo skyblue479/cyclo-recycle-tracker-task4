@@ -8,6 +8,7 @@ import '../models/app_notification.dart';
 import '../models/collection_point.dart';
 import '../models/material_item.dart';
 import '../models/persistent_user_profile.dart';
+import '../models/persistent_recycle_record.dart';
 import '../models/recycle_record.dart';
 import '../models/user.dart';
 import '../models/voucher_item.dart';
@@ -15,6 +16,7 @@ import 'cyclo_repository.dart';
 import 'firestore_catalogue_mapper.dart';
 import 'firestore_catalogue_source.dart';
 import 'firestore_user_mapper.dart';
+import 'firestore_record_mapper.dart';
 
 /// One repository per authenticated session. Catalogue and own-profile reads.
 /// No inheritance from the demo repository; no local mutation fallback.
@@ -62,6 +64,22 @@ class FirestoreCycloRepository extends CycloRepository {
   bool get isProfileLoading => sessionActive && _profileLoading;
   Object? get profileError => sessionActive ? _profileError : null;
 
+  List<PersistentRecycleRecord> _history = const [];
+  Future<void>? _historyPending;
+  bool _historyLoading = false;
+  bool _historyLoaded = false;
+  Object? _historyError;
+
+  List<PersistentRecycleRecord> get history => sessionActive ? _history : const [];
+  bool get isHistoryLoading => sessionActive && _historyLoading;
+  bool get isHistoryLoaded => sessionActive && _historyLoaded;
+  Object? get historyError => sessionActive ? _historyError : null;
+
+  void _clearHistory() {
+    _history = const [];
+    _historyLoaded = false;
+  }
+
   bool get sessionActive =>
       !_disposed && !_invalidated && _source.currentUid == sessionUid;
   bool get isLoading => sessionActive && _loading;
@@ -87,6 +105,9 @@ class FirestoreCycloRepository extends CycloRepository {
     _profile = null;
     _profileError = null;
     _profileLoading = false;
+    _historyLoading = false;
+    _historyError = null;
+    _clearHistory();
     _clear();
     notifyListeners();
   }
@@ -98,6 +119,8 @@ class FirestoreCycloRepository extends CycloRepository {
   @override
   void dispose() {
     _disposed = true;
+    _clearHistory();
+    _historyError = null;
     _profile = null;
     _profileError = null;
     _clear();
@@ -253,6 +276,52 @@ class FirestoreCycloRepository extends CycloRepository {
     }
   }
 
+  Future<void> refreshOwnHistory() {
+    _requireSession();
+    if (_source is! FirestoreRecordSource) {
+      throw UnsupportedError('History reads require a record data source.');
+    }
+    return _historyPending ??= Future<void>.microtask(_loadOwnHistory)
+        .whenComplete(() { _historyPending = null; });
+  }
+
+  Future<void> _loadOwnHistory() async {
+    _requireSession();
+    _clearHistory();
+    _historyLoading = true;
+    _historyError = null;
+    notifyListeners();
+    try {
+      _requireSession();
+      final docs = await (_source as FirestoreRecordSource)
+          .readOwnRecords(sessionUid);
+      _requireSession();
+      final mapped = docs.map((doc) => FirestoreRecordMapper.record(
+        doc.id, doc.data, ownerUid: sessionUid,
+      )).toList()..sort((a, b) {
+        final order = b.createdAt.compareTo(a.createdAt);
+        return order == 0 ? a.id.compareTo(b.id) : order;
+      });
+      if (mapped.map((record) => record.id).toSet().length != mapped.length) {
+        throw const FormatException('Duplicate record ID.');
+      }
+      _requireSession();
+      _history = List.unmodifiable(mapped);
+      _historyLoaded = true;
+    } catch (error) {
+      if (sessionActive) {
+        _clearHistory();
+        _historyError = error;
+      }
+      rethrow;
+    } finally {
+      if (sessionActive) {
+        _historyLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
   Never _notReady(String operation) {
     _requireSession();
     throw UnsupportedError('$operation is not enabled in the current repository slice.');
@@ -260,7 +329,9 @@ class FirestoreCycloRepository extends CycloRepository {
 
   // Deliberately empty caches until their authorized read paths are implemented.
   @override
-  List<RecycleRecord> get records => const [];
+  List<RecycleRecord> get records => List.unmodifiable(
+    history.map((record) => record.toLegacyRecord()),
+  );
   @override
   List<AppNotification> get notifications => const [];
   @override
@@ -272,17 +343,29 @@ class FirestoreCycloRepository extends CycloRepository {
   List<AdminAccount> get admins => const [];
 
   @override
-  List<RecycleRecord> recordsForUser(String userId) => const [];
+  List<RecycleRecord> recordsForUser(String userId) =>
+      sessionActive && userId == sessionUid ? records : const [];
   @override
   List<AppNotification> notificationsForUser(String userId) => const [];
   @override
-  RecycleRecord? recordById(String id) => null;
+  RecycleRecord? recordById(String id) {
+    for (final record in history) {
+      if (record.id == id) return record.toLegacyRecord();
+    }
+    return null;
+  }
 
   @override
-  Future<List<RecycleRecord>> fetchRecords() async => _notReady('fetchRecords');
+  Future<List<RecycleRecord>> fetchRecords() async =>
+      fetchRecordsForUser(sessionUid);
   @override
-  Future<List<RecycleRecord>> fetchRecordsForUser(String userId) async =>
-      _notReady('fetchRecordsForUser');
+  Future<List<RecycleRecord>> fetchRecordsForUser(String userId) async {
+    _requireSession();
+    if (userId != sessionUid) throw StateError('Record owner mismatch.');
+    await refreshOwnHistory();
+    _requireSession();
+    return records;
+  }
   @override
   Future<List<AppNotification>> fetchNotifications() async =>
       _notReady('fetchNotifications');
@@ -291,8 +374,11 @@ class FirestoreCycloRepository extends CycloRepository {
   @override
   Future<List<AdminAccount>> fetchAdmins() async => _notReady('fetchAdmins');
   @override
-  Future<RecycleRecord?> fetchRecordById(String id) async =>
-      _notReady('fetchRecordById');
+  Future<RecycleRecord?> fetchRecordById(String id) async {
+    await refreshOwnHistory();
+    _requireSession();
+    return recordById(id);
+  }
 
   @override
   AdminAccount? authenticateAdmin(String username, String password) =>
