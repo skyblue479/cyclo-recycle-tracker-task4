@@ -84,12 +84,18 @@ abstract interface class FirestoreAnnouncementWriter {
       {required String title, required String message});
 }
 
+abstract interface class FirestoreSubmissionWriter {
+  Future<void> writePendingSubmission(String uid, String recordId, {
+    required String materialId, required String centreId, required double weight,
+  });
+}
+
 class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     FirestoreUserSource, FirestoreRecordSource, FirestoreNotificationSource,
     FirestoreRedemptionSource, FirestoreAdminRoleSource,
     FirestoreAdminDirectorySource, FirestoreAdminNotificationSource,
     FirestoreNotificationStateWriter, FirestoreCatalogueWriter,
-    FirestoreAnnouncementWriter {
+    FirestoreAnnouncementWriter, FirestoreSubmissionWriter {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -386,6 +392,79 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
         ...fields,
         'created_at': FieldValue.serverTimestamp(),
       });
+    });
+  }
+
+  /// D7.4 stages metadata only. Evidence upload/attachment is a later gate.
+  @override
+  Future<void> writePendingSubmission(String uid, String recordId, {
+    required String materialId, required String centreId, required double weight,
+  }) async {
+    _requireRoleOwner(uid);
+    bool validId(String id) => id.trim().isNotEmpty &&
+        id.length <= 128 && !id.contains('/');
+    if (!RegExp(r'^REC-[a-f0-9]{32}$').hasMatch(recordId) ||
+        !validId(materialId) || !validId(centreId) ||
+        !weight.isFinite || weight <= 0 || weight > 1000) {
+      throw ArgumentError('Invalid pending submission.');
+    }
+    final profile = _db.collection('users').doc(uid);
+    final material = _db.collection('materials').doc(materialId);
+    final centre = _db.collection('recycling_centres').doc(centreId);
+    final record = _db.collection('records').doc(recordId);
+    await _db.runTransaction<void>((transaction) async {
+      _requireRoleOwner(uid);
+      final p = (await transaction.get(profile)).data();
+      final m = (await transaction.get(material)).data();
+      final c = (await transaction.get(centre)).data();
+      _requireRoleOwner(uid);
+      final rate = m?['points_per_kg'];
+      final accepted = c?['accepted_material_ids'];
+      final name = p?['full_name'];
+      final materialName = m?['name'];
+      final centreName = c?['name'];
+      if (name is! String || name.trim().isEmpty ||
+          materialName is! String || materialName.trim().isEmpty ||
+          centreName is! String || centreName.trim().isEmpty ||
+          m?['is_active'] != true || c?['is_active'] != true ||
+          rate is! int || rate <= 0 || rate > 10000 ||
+          accepted is! List || !accepted.contains(materialId)) {
+        throw StateError('Profile or active catalogue reference is invalid.');
+      }
+      transaction.set(record, {
+        'user_id': uid,
+        'user_name_snapshot': name,
+        'submitted_material_id': materialId,
+        'submitted_material_name': materialName,
+        'submitted_centre_id': centreId,
+        'submitted_centre_name': centreName,
+        'submitted_weight_kg': weight,
+        'points_per_kg_at_submission': rate,
+        'estimated_points': (weight * rate).round(),
+        'evidence_path': null,
+        'evidence_name': null,
+        'status': 'PENDING',
+        'verified_material_id': null,
+        'verified_material_name': null,
+        'verified_centre_id': null,
+        'verified_centre_name': null,
+        'verified_weight_kg': null,
+        'points_per_kg_at_verification': null,
+        'awarded_points': 0,
+        'points_credited': false,
+        'rejection_reason': null,
+        'admin_notes': '',
+        'verified_by': null,
+        'verified_at': null,
+        'is_deleted': false,
+        'deleted_by': null,
+        'deleted_at': null,
+        'last_operation_id': null,
+        'created_at': FieldValue.serverTimestamp(),
+        'updated_at': FieldValue.serverTimestamp(),
+      });
+      // No record read: missing records have no owner to authorize the read.
+      // Create-only rules reject an existing ID instead of overwriting it.
     });
   }
 }
