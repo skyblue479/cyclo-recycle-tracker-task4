@@ -46,9 +46,24 @@ abstract interface class FirestoreAdminRoleSource {
   Stream<bool> watchActiveAdminRole(String uid);
 }
 
+class AdminDirectoryDocuments {
+  final List<CatalogueDocument> users;
+  final List<CatalogueDocument> admins;
+  final List<CatalogueDocument> records;
+
+  const AdminDirectoryDocuments({
+    required this.users, required this.admins, required this.records,
+  });
+}
+
+abstract interface class FirestoreAdminDirectorySource {
+  Future<AdminDirectoryDocuments> readAdminDirectory(String uid);
+}
+
 class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     FirestoreUserSource, FirestoreRecordSource, FirestoreNotificationSource,
-    FirestoreRedemptionSource, FirestoreAdminRoleSource {
+    FirestoreRedemptionSource, FirestoreAdminRoleSource,
+    FirestoreAdminDirectorySource {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -192,5 +207,29 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
             !snapshot.metadata.hasPendingWrites)
         .map((snapshot) =>
             currentUid == uid && _validAdminRole(snapshot.data()));
+  }
+
+  @override
+  Future<AdminDirectoryDocuments> readAdminDirectory(String uid) async {
+    _requireRoleOwner(uid);
+    const options = GetOptions(source: Source.server);
+    // Firestore rules independently require an active admin for these queries.
+    final results = await Future.wait([
+      _db.collection('users').get(options),
+      _db.collection('admins').get(options),
+      _db.collection('records').where('is_deleted', isEqualTo: false)
+          .orderBy('created_at', descending: true).get(options),
+    ]);
+    _requireRoleOwner(uid);
+    if (results.any((snap) =>
+        snap.metadata.isFromCache || snap.metadata.hasPendingWrites)) {
+      throw StateError('Server-confirmed admin directory required.');
+    }
+    List<CatalogueDocument> convert(QuerySnapshot<Map<String, dynamic>> snap) =>
+        snap.docs.map((doc) => CatalogueDocument(doc.id, doc.data())).toList();
+    return AdminDirectoryDocuments(
+      users: convert(results[0]), admins: convert(results[1]),
+      records: convert(results[2]),
+    );
   }
 }
