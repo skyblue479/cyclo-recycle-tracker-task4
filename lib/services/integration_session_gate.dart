@@ -147,7 +147,7 @@ class _IntegrationSessionGateState extends State<IntegrationSessionGate> {
       );
     }
     return Scaffold(
-      appBar: AppBar(title: const Text('CYCLO · LOCAL EMULATOR'), actions: [
+      appBar: AppBar(title: const Text('CYCLO · Database Session'), actions: [
         TextButton(onPressed: _logout, child: const Text('Sign out')),
       ]),
       body: Center(child: SingleChildScrollView(child: Padding(
