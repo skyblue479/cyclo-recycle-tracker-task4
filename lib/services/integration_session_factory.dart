@@ -25,3 +25,23 @@ IntegrationSessionFactory emulatorSessionFactory(
     );
   };
 }
+
+/// Assessment deployment: same scoped repository, bound to the actual
+/// registered CYCLO Firebase project. The emulator factory remains separate.
+IntegrationSessionFactory liveSessionFactory(
+  FirebaseAuth auth, FirebaseFirestore firestore,
+) {
+  if (auth.app.name != firestore.app.name ||
+      auth.app.options.projectId != 'cyclo-database-5cc2d' ||
+      firestore.app.options.projectId != 'cyclo-database-5cc2d') {
+    throw StateError('Unexpected CYCLO Firebase project.');
+  }
+  return (uid, adminScope) {
+    if (uid.isEmpty || auth.currentUser?.uid != uid) {
+      throw StateError('Authenticated session changed.');
+    }
+    return FirestoreCycloRepository(
+      auth: auth, firestore: firestore, adminScope: adminScope,
+    );
+  };
+}
