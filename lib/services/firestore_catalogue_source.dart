@@ -493,109 +493,146 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     final role = _db.collection('admins').doc(uid);
     final record = _db.collection('records').doc(recordId);
     final notice = _db.collection('notifications').doc(recordId);
-    await _db.runTransaction<void>((transaction) async {
-      _requireRoleOwner(uid);
-      final admin = await transaction.get(role);
-      if (!_validAdminRole(admin.data())) {
-        throw StateError('Active admin role required.');
-      }
-      final d = (await transaction.get(record)).data();
-      if (d == null || d['is_deleted'] != false) {
-        throw StateError('Submission not found.');
-      }
-      final owner = d['user_id'];
-      if (owner is! String || owner.isEmpty || owner.contains('/')) {
-        throw StateError('Invalid record owner.');
-      }
-      final priorNotice = await transaction.get(notice);
-      _requireRoleOwner(uid);
-      final expectedStatus = approve ? 'APPROVED' : 'REJECTED';
-      // Idempotent exact repeat of the same completed decision.
-      if (d['status'] == expectedStatus &&
+    final expectedStatus = approve ? 'APPROVED' : 'REJECTED';
+
+    bool matchesDecision(Map<String, dynamic>? d, Map<String, dynamic>? n) {
+      return d != null && n != null &&
+          d['is_deleted'] == false && d['status'] == expectedStatus &&
           d['last_operation_id'] == recordId && d['verified_by'] == uid &&
-          priorNotice.exists &&
+          d['points_credited'] == approve &&
+          n['record_id'] == recordId && n['operation_id'] == recordId &&
+          n['recipient_uid'] == d['user_id'] && n['created_by'] == uid &&
+          n['type'] == (approve ? 'approved' : 'rejected') &&
+          n['title'] == (approve ? 'Submission approved' : 'Submission rejected') &&
+          n['message'] == (approve ? 'Your recycling submission has been approved.' : rejectionReason) &&
           (approve
             ? d['verified_material_id'] == materialId && d['verified_weight_kg'] == weight
-            : d['rejection_reason'] == rejectionReason)) {
-        return;
-      }
-      if (d['status'] != 'PENDING' || d['points_credited'] != false ||
-          d['awarded_points'] != 0 || d['last_operation_id'] != null ||
-          priorNotice.exists) {
-        throw StateError('Only an unverified pending submission may be decided.');
-      }
-      final update = <String, dynamic>{
-        'status': expectedStatus,
-        'verified_by': uid,
-        'verified_at': FieldValue.serverTimestamp(),
-        'updated_at': FieldValue.serverTimestamp(),
-        'last_operation_id': recordId,
-      };
-      if (approve) {
-        final path = d['evidence_path'];
-        if (path is! String || path.trim().isEmpty) {
-          throw StateError('Evidence must be attached before approval.');
+            : d['rejection_reason'] == rejectionReason && d['awarded_points'] == 0);
+    }
+
+    try {
+      await _db.runTransaction<void>((transaction) async {
+        _requireRoleOwner(uid);
+        final admin = await transaction.get(role);
+        if (!_validAdminRole(admin.data())) {
+          throw StateError('Active admin role required.');
         }
-        final material = (await transaction.get(
-          _db.collection('materials').doc(materialId!),
-        )).data();
-        final rate = material?['points_per_kg'];
-        final name = material?['name'];
-        if (material?['is_active'] != true || rate is! int || rate <= 0 ||
-            rate > 10000 || name is! String || name.trim().isEmpty) {
-          throw StateError('Invalid verified material.');
+        final d = (await transaction.get(record)).data();
+        if (d == null || d['is_deleted'] != false) {
+          throw StateError('Submission not found.');
         }
-        final wallet = _db.collection('users').doc(owner);
-        final p = (await transaction.get(wallet)).data();
-        final available = p?['available_points'];
-        final earned = p?['earned_points'];
-        final spent = p?['spent_points'];
-        final award = (weight! * rate).round();
-        if (available is! int || earned is! int || spent is! int ||
-            available < 0 || earned < 0 || spent < 0 ||
-            available != earned - spent || earned + award > 1000000000 ||
-            p?['last_operation_id'] == recordId) {
-          throw StateError('Invalid wallet counters.');
+        final owner = d['user_id'];
+        if (owner is! String || owner.isEmpty || owner.contains('/')) {
+          throw StateError('Invalid record owner.');
+        }
+        final priorNotice = await transaction.get(notice);
+        _requireRoleOwner(uid);
+        // Idempotent exact repeat of the same completed decision.
+        if (matchesDecision(d, priorNotice.data())) {
+          return;
+        }
+        if (d['status'] != 'PENDING' || d['points_credited'] != false ||
+            d['awarded_points'] != 0 || d['last_operation_id'] != null ||
+            priorNotice.exists) {
+          throw StateError('Only an unverified pending submission may be decided.');
+        }
+        final update = <String, dynamic>{
+          'status': expectedStatus,
+          'verified_by': uid,
+          'verified_at': FieldValue.serverTimestamp(),
+          'updated_at': FieldValue.serverTimestamp(),
+          'last_operation_id': recordId,
+        };
+        if (approve) {
+          final path = d['evidence_path'];
+          if (path is! String || path.trim().isEmpty) {
+            throw StateError('Evidence must be attached before approval.');
+          }
+          final material = (await transaction.get(
+            _db.collection('materials').doc(materialId!),
+          )).data();
+          final rate = material?['points_per_kg'];
+          final name = material?['name'];
+          if (material?['is_active'] != true || rate is! int || rate <= 0 ||
+              rate > 10000 || name is! String || name.trim().isEmpty) {
+            throw StateError('Invalid verified material.');
+          }
+          final wallet = _db.collection('users').doc(owner);
+          final p = (await transaction.get(wallet)).data();
+          final available = p?['available_points'];
+          final earned = p?['earned_points'];
+          final spent = p?['spent_points'];
+          final award = (weight! * rate).round();
+          if (available is! int || earned is! int || spent is! int ||
+              available < 0 || earned < 0 || spent < 0 ||
+              available != earned - spent || earned + award > 1000000000 ||
+              p?['last_operation_id'] == recordId) {
+            throw StateError('Invalid wallet counters.');
+          }
+          _requireRoleOwner(uid);
+          update.addAll({
+            'verified_material_id': materialId,
+            'verified_material_name': name,
+            'verified_weight_kg': weight,
+            'points_per_kg_at_verification': rate,
+            'awarded_points': award,
+            'points_credited': true,
+            'rejection_reason': null,
+          });
+          transaction.update(wallet, {
+            'available_points': available + award,
+            'earned_points': earned + award,
+            'last_operation_id': recordId,
+            'updated_at': FieldValue.serverTimestamp(),
+          });
+        } else {
+          update.addAll({
+            'verified_material_id': null,
+            'verified_material_name': null,
+            'verified_weight_kg': null,
+            'points_per_kg_at_verification': null,
+            'awarded_points': 0,
+            'points_credited': false,
+            'rejection_reason': rejectionReason,
+          });
         }
         _requireRoleOwner(uid);
-        update.addAll({
-          'verified_material_id': materialId,
-          'verified_material_name': name,
-          'verified_weight_kg': weight,
-          'points_per_kg_at_verification': rate,
-          'awarded_points': award,
-          'points_credited': true,
-          'rejection_reason': null,
+        transaction.update(record, update);
+        transaction.set(notice, {
+          'recipient_uid': owner,
+          'title': approve ? 'Submission approved' : 'Submission rejected',
+          'message': approve ? 'Your recycling submission has been approved.' : rejectionReason,
+          'type': approve ? 'approved' : 'rejected',
+          'record_id': recordId,
+          'operation_id': recordId,
+          'created_by': uid,
+          'created_at': FieldValue.serverTimestamp(),
         });
-        transaction.update(wallet, {
-          'available_points': available + award,
-          'earned_points': earned + award,
-          'last_operation_id': recordId,
-          'updated_at': FieldValue.serverTimestamp(),
-        });
-      } else {
-        update.addAll({
-          'verified_material_id': null,
-          'verified_material_name': null,
-          'verified_weight_kg': null,
-          'points_per_kg_at_verification': null,
-          'awarded_points': 0,
-          'points_credited': false,
-          'rejection_reason': rejectionReason,
-        });
-      }
-      _requireRoleOwner(uid);
-      transaction.update(record, update);
-      transaction.set(notice, {
-        'recipient_uid': owner,
-        'title': approve ? 'Submission approved' : 'Submission rejected',
-        'message': approve ? 'Your recycling submission has been approved.' : rejectionReason,
-        'type': approve ? 'approved' : 'rejected',
-        'record_id': recordId,
-        'operation_id': recordId,
-        'created_by': uid,
-        'created_at': FieldValue.serverTimestamp(),
       });
-    });
+    } on FirebaseException catch (error) {
+      if (error.code != 'permission-denied' && error.code != 'aborted') rethrow;
+      // A competing commit can make the stale attempt fail rules instead of
+      // automatically retrying. Never retry the credit blindly: read back
+      // the exact same decision and immutable notice under a fresh role check.
+      bool confirmed = false;
+      try {
+        _requireRoleOwner(uid);
+        if (await readActiveAdminRole(uid)) {
+          const options = GetOptions(source: Source.server);
+          final r = await record.get(options);
+          final n = await notice.get(options);
+          _requireRoleOwner(uid);
+          confirmed = !r.metadata.isFromCache && !r.metadata.hasPendingWrites &&
+              !n.metadata.isFromCache && !n.metadata.hasPendingWrites &&
+              matchesDecision(r.data(), n.data()) &&
+              await readActiveAdminRole(uid);
+          _requireRoleOwner(uid);
+        }
+      } catch (_) {
+        confirmed = false;
+      }
+      if (!confirmed) rethrow;
+      // The matching decision is already committed; no additional write.
+    }
   }
 }
