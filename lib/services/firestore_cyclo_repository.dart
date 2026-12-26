@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -824,23 +825,181 @@ class FirestoreCycloRepository extends CycloRepository {
   @override
   Future<void> deleteSubmission(String recordId, {required String deletedBy})
       async => _notReady('deleteSubmission');
+  // Serialize catalogue writes within this repository. The server rules remain
+  // authoritative for role, schema and bounded centre references.
+  Future<void> _catalogueWriteTail = Future<void>.value();
+
+  Future<void> _catalogueWrite(Future<void> Function() work) async {
+    _requireSession();
+    if (!adminScope || _source is! FirestoreCatalogueWriter) {
+      _notReady('Catalogue write');
+    }
+    final task = _catalogueWriteTail.then((_) async {
+      _requireSession();
+      await verifyAdminSession();
+      await refreshCatalogue();
+      _requireSession();
+      await work();
+    });
+    _catalogueWriteTail = task.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    await task;
+  }
+
+  String _newCatalogueId(String prefix) {
+    final random = Random.secure();
+    return '$prefix-${List.generate(16, (_) => random.nextInt(256)
+        .toRadixString(16).padLeft(2, '0')).join()}';
+  }
+
+  void _validCatalogueId(String id) {
+    if (id.trim().isEmpty || id.length > 128 || id.contains('/')) {
+      throw ArgumentError('Invalid catalogue ID.');
+    }
+  }
+
+  MaterialItem _existingMaterial(String id) {
+    _validCatalogueId(id);
+    return materials.firstWhere((m) => m.id == id,
+        orElse: () => throw StateError('Material not found.'));
+  }
+
+  CollectionPoint _existingCentre(String id) {
+    _validCatalogueId(id);
+    return centres.firstWhere((c) => c.id == id,
+        orElse: () => throw StateError('Centre not found.'));
+  }
+
+  String _catalogueText(String value, int max, {bool required = true}) {
+    final text = value.trim();
+    if ((required && text.isEmpty) || text.length > max) {
+      throw ArgumentError('Invalid catalogue text.');
+    }
+    return text;
+  }
+
+  Map<String, dynamic> _materialFields(MaterialItem item, MaterialItem? previous) {
+    final name = _catalogueText(item.name, 100);
+    if (item.pointsPerKg <= 0 || item.pointsPerKg > 10000) {
+      throw ArgumentError('Points rate must be between 1 and 10000.');
+    }
+    if (materials.any((m) => m.id != previous?.id &&
+        m.name.trim().toLowerCase() == name.toLowerCase())) {
+      throw StateError('Material name already exists.');
+    }
+    final rm = item.rmPerKg ?? previous?.rmPerKg;
+    final co2 = item.co2KgPerKg ?? previous?.co2KgPerKg;
+    for (final v in [rm, co2]) {
+      if (v != null && (!v.isFinite || v < 0 || v > 1000000)) {
+        throw ArgumentError('Invalid material numeric value.');
+      }
+    }
+    return {
+      'name': name, 'points_per_kg': item.pointsPerKg,
+      'is_active': previous?.isActive ?? item.isActive,
+      'rm_per_kg': rm, 'co2_kg_per_kg': co2,
+    };
+  }
+
+  Map<String, dynamic> _centreFields(CollectionPoint item, CollectionPoint? previous) {
+    final names = item.acceptedMaterials.map((n) => n.trim().toLowerCase()).toList();
+    if (names.length > 8 || names.toSet().length != names.length) {
+      throw ArgumentError('Choose at most eight distinct materials.');
+    }
+    final selected = names.map((name) => materials.firstWhere(
+        (m) => m.name.trim().toLowerCase() == name,
+        orElse: () => throw StateError('Unknown accepted material.'))).toList();
+    final active = previous?.isActive ?? item.isActive;
+    if (active && !selected.any((m) => m.isActive)) {
+      throw StateError('An active centre needs at least one active material.');
+    }
+    final lat = item.latitude, lng = item.longitude;
+    if ((lat == null) != (lng == null) ||
+        (lat != null && (!lat.isFinite || lat.abs() > 90)) ||
+        (lng != null && (!lng.isFinite || lng.abs() > 180))) {
+      throw ArgumentError('Invalid coordinate pair.');
+    }
+    return {
+      'name': _catalogueText(item.name, 150),
+      'address': _catalogueText(item.address, 500),
+      'operating_hours': _catalogueText(item.hours, 500, required: false),
+      'note': _catalogueText(item.note, 1000, required: false),
+      'latitude': lat, 'longitude': lng,
+      'accepted_material_ids': selected.map((m) => m.id).toList(),
+      'is_active': active,
+    };
+  }
+
+  Future<void> _commitCatalogue(String collection, String id,
+      CatalogueMutation mutation, Map<String, dynamic> fields) async {
+    _validCatalogueId(id);
+    await verifyAdminSession();
+    _requireSession();
+    try {
+      await (_source as FirestoreCatalogueWriter)
+          .writeCatalogueItem(sessionUid, collection, id, mutation, fields);
+    } on FirebaseException catch (error) {
+      if (error.code == 'permission-denied') _invalidate();
+      rethrow;
+    }
+    if (!sessionActive) return;
+    final previous = _pending;
+    if (previous != null) {
+      try { await previous; } catch (_) { /* Read again after commit. */ }
+    }
+    if (!sessionActive) return;
+    try {
+      await refreshCatalogue();
+    } catch (_) {
+      // Committed write is not rolled back by a failed readback.
+      // The read path clears the cache and exposes loadError.
+    }
+  }
+
   @override
-  Future<void> createCentre(CollectionPoint centre) async =>
-      _notReady('createCentre');
+  Future<void> createCentre(CollectionPoint centre) => _catalogueWrite(() async {
+    final id = centre.id.isEmpty ? _newCatalogueId('CTR') : centre.id;
+    await _commitCatalogue('recycling_centres', id, CatalogueMutation.create,
+        _centreFields(centre, null));
+  });
+
   @override
-  Future<void> updateCentre(CollectionPoint centre) async =>
-      _notReady('updateCentre');
+  Future<void> updateCentre(CollectionPoint centre) => _catalogueWrite(() async {
+    final previous = _existingCentre(centre.id);
+    await _commitCatalogue('recycling_centres', centre.id, CatalogueMutation.update,
+        _centreFields(centre, previous));
+  });
+
   @override
-  Future<void> deleteCentre(String centreId) async => _notReady('deleteCentre');
+  Future<void> deleteCentre(String centreId) => _catalogueWrite(() async {
+    _existingCentre(centreId);
+    await _commitCatalogue('recycling_centres', centreId, CatalogueMutation.deactivate, {});
+  });
+
   @override
-  Future<void> createMaterial(MaterialItem material) async =>
-      _notReady('createMaterial');
+  Future<void> createMaterial(MaterialItem material) => _catalogueWrite(() async {
+    final id = material.id.isEmpty ? _newCatalogueId('MAT') : material.id;
+    await _commitCatalogue('materials', id, CatalogueMutation.create,
+        _materialFields(material, null));
+  });
+
   @override
-  Future<void> updateMaterial(MaterialItem material) async =>
-      _notReady('updateMaterial');
+  Future<void> updateMaterial(MaterialItem material) => _catalogueWrite(() async {
+    final previous = _existingMaterial(material.id);
+    await _commitCatalogue('materials', material.id, CatalogueMutation.update,
+        _materialFields(material, previous));
+  });
+
   @override
-  Future<void> deleteMaterial(String materialId) async =>
-      _notReady('deleteMaterial');
+  Future<void> deleteMaterial(String materialId) => _catalogueWrite(() async {
+    final target = _existingMaterial(materialId);
+    final remaining = materials.where((m) => m.isActive && m.id != materialId)
+        .map((m) => m.name).toSet();
+    if (centres.any((c) => c.isActive && c.acceptedMaterials.contains(target.name) &&
+        !c.acceptedMaterials.any(remaining.contains))) {
+      throw StateError('Update or deactivate dependent centres first.');
+    }
+    await _commitCatalogue('materials', materialId, CatalogueMutation.deactivate, {});
+  });
   @override
   Future<void> sendAnnouncement({required String title, required String message})
       async => _notReady('sendAnnouncement');
