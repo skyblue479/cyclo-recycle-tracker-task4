@@ -199,11 +199,34 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // D7.3: announcements only. Record-event notifications remain denied
+    // until their corresponding atomic record/wallet rules are introduced.
+    function validAnnouncementText(value, limit) {
+      return value is string && value.size() <= limit
+        && value.matches('(?s).*[^\\s].*');
+    }
+
+    function validAnnouncement(id) {
+      let d = request.resource.data;
+      return id.matches('^ANN-[a-f0-9]{32}$')
+        && d.keys().hasAll(['recipient_uid','title','message','type',
+          'record_id','operation_id','created_by','created_at'])
+        && d.keys().hasOnly(['recipient_uid','title','message','type',
+          'record_id','operation_id','created_by','created_at'])
+        && d.recipient_uid == null
+        && d.type == 'announcement' && d.record_id == null
+        && d.operation_id == id && d.created_by == request.auth.uid
+        && validAnnouncementText(d.title, 120)
+        && validAnnouncementText(d.message, 2000)
+        && d.created_at == request.time;
+    }
+
     match /notifications/{notificationId} {
       allow read: if isAdmin() ||
         (signedIn() && (resource.data.recipient_uid == request.auth.uid
           || resource.data.recipient_uid == null));
-      allow write: if false;
+      allow create: if isAdmin() && validAnnouncement(notificationId);
+      allow update, delete: if false;
     }
 
     match /redemptions/{redemptionId} {
