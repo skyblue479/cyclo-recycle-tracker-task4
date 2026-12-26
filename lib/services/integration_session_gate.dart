@@ -14,12 +14,14 @@ class IntegrationSessionGate extends StatefulWidget {
     required this.adminScope,
     required this.factory,
     required this.onLogout,
+    this.dashboardBuilder,
   });
 
   final String uid;
   final bool adminScope;
   final IntegrationSessionFactory factory;
   final Future<void> Function() onLogout;
+  final Widget Function(FirestoreCycloRepository repository)? dashboardBuilder;
 
   @override
   State<IntegrationSessionGate> createState() => _IntegrationSessionGateState();
@@ -81,6 +83,16 @@ class _IntegrationSessionGateState extends State<IntegrationSessionGate> {
       }
       if (!mounted || generation != _generation || !repo.sessionActive) return;
       await repo.refreshCatalogue().timeout(timeout);
+      if (widget.dashboardBuilder != null) {
+        if (widget.adminScope) {
+          await repo.refreshAdminDirectory().timeout(timeout);
+          await repo.refreshSystemNotifications().timeout(timeout);
+        } else {
+          await repo.refreshOwnHistory().timeout(timeout);
+          await repo.refreshOwnNotifications().timeout(timeout);
+          await repo.refreshOwnRedemptions().timeout(timeout);
+        }
+      }
       if (!mounted || generation != _generation) return;
       if (!repo.sessionActive || (widget.adminScope && !repo.isAdminAuthorized)) {
         throw StateError('Session no longer authorized.');
@@ -125,6 +137,15 @@ class _IntegrationSessionGateState extends State<IntegrationSessionGate> {
     final repo = _repository;
     final invalid = repo != null && (!repo.sessionActive ||
         (repo.sessionUid != widget.uid || repo.adminScope != widget.adminScope));
+    if (!_busy && !_failed && !invalid && repo != null &&
+        (!widget.adminScope || repo.isAdminAuthorized) && widget.dashboardBuilder != null) {
+      // Separate route stack disappears with the authenticated gate.
+      return Navigator(
+        onGenerateRoute: (_) => MaterialPageRoute<void>(
+          builder: (_) => widget.dashboardBuilder!(repo),
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('CYCLO · LOCAL EMULATOR'), actions: [
         TextButton(onPressed: _logout, child: const Text('Sign out')),
