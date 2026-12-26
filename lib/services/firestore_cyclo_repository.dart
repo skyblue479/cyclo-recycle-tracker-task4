@@ -841,7 +841,7 @@ class FirestoreCycloRepository extends CycloRepository {
       _requireSession();
       await work();
     });
-    _catalogueWriteTail = task.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    _catalogueWriteTail = task.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     await task;
   }
 
