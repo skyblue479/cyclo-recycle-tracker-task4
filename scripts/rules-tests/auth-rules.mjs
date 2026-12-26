@@ -80,7 +80,7 @@ try {
   await check('C8-17','Mismatched authenticated email denied',()=>assertFails(registration(dbFor('wrong-email'),'wrong-email','wrong-email',{email:'other@example.com'})));
   await check('C8-18','Invalid username format denied',()=>assertFails(registration(dbFor('bad-name'),'bad-name','BAD NAME')));
   await check('C8-19','Unknown collection write denied',()=>assertFails(setDoc(doc(alice,'unknown','test'),{value:1})));
-  await check('C8-20','Client record creation remains blocked in Phase C',()=>assertFails(setDoc(doc(alice,'records','test'),{user_id:'alice',is_deleted:false,status:'PENDING'})));
+  await check('C8-20','Malformed client record creation remains denied',()=>assertFails(setDoc(doc(alice,'records','test'),{user_id:'alice',is_deleted:false,status:'PENDING'})));
   console.log('C8 SUMMARY: ' + passed + ' passed, ' + failed + ' failed, ' + (passed+failed) + ' total');
   if(failed || passed!==20) process.exitCode=1;
 } finally {
