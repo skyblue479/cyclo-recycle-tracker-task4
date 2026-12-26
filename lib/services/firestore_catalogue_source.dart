@@ -64,10 +64,17 @@ abstract interface class FirestoreAdminNotificationSource {
   Future<List<CatalogueDocument>> readSystemNotifications(String uid);
 }
 
+abstract interface class FirestoreNotificationStateWriter {
+  Future<void> writeOwnNotificationState(
+    String uid, String notificationId, {required bool hide}
+  );
+}
+
 class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     FirestoreUserSource, FirestoreRecordSource, FirestoreNotificationSource,
     FirestoreRedemptionSource, FirestoreAdminRoleSource,
-    FirestoreAdminDirectorySource, FirestoreAdminNotificationSource {
+    FirestoreAdminDirectorySource, FirestoreAdminNotificationSource,
+    FirestoreNotificationStateWriter {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -249,5 +256,41 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     }
     return snapshot.docs.map((doc) => CatalogueDocument(doc.id, doc.data()))
         .toList(growable: false);
+  }
+
+  @override
+  Future<void> writeOwnNotificationState(
+    String uid, String notificationId, {required bool hide}
+  ) async {
+    _requireRoleOwner(uid);
+    if (notificationId.trim().isEmpty || notificationId.contains('/')) {
+      throw ArgumentError('Invalid notification ID.');
+    }
+    final notice = _db.collection('notifications').doc(notificationId);
+    final state = _db.collection('users').doc(uid)
+        .collection('notification_states').doc(notificationId);
+    // Online transaction preserves both flags when devices act concurrently.
+    await _db.runTransaction<void>((transaction) async {
+      _requireRoleOwner(uid);
+      final notification = await transaction.get(notice);
+      final data = notification.data();
+      if (data == null || !data.containsKey('recipient_uid') ||
+          (data['recipient_uid'] != null && data['recipient_uid'] != uid)) {
+        throw StateError('Notification is not visible to this user.');
+      }
+      final previous = (await transaction.get(state)).data();
+      final read = previous?['is_read'] ?? false;
+      final hidden = previous?['is_hidden'] ?? false;
+      if (read is! bool || hidden is! bool) {
+        throw const FormatException('Invalid notification state.');
+      }
+      _requireRoleOwner(uid);
+      transaction.set(state, {
+        'is_read': read || !hide,
+        'is_hidden': hidden || hide,
+        'updated_at': FieldValue.serverTimestamp(),
+      });
+    });
+    _requireRoleOwner(uid);
   }
 }
