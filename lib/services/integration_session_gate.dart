@@ -125,8 +125,6 @@ class _IntegrationSessionGateState extends State<IntegrationSessionGate> {
     final repo = _repository;
     final invalid = repo != null && (!repo.sessionActive ||
         (repo.sessionUid != widget.uid || repo.adminScope != widget.adminScope));
-    final ready = !_busy && !_failed && !invalid && repo != null &&
-        repo.isLoaded && (widget.adminScope ? repo.isAdminAuthorized : repo.currentProfile != null);
     return Scaffold(
       appBar: AppBar(title: const Text('CYCLO · LOCAL EMULATOR'), actions: [
         TextButton(onPressed: _logout, child: const Text('Sign out')),
@@ -141,7 +139,8 @@ class _IntegrationSessionGateState extends State<IntegrationSessionGate> {
           ] else if (_busy) ...[
             const CircularProgressIndicator(),
             const Text('Verifying repository session...'),
-          ] else if (ready) ...[
+          ] else if (!_failed && repo != null && repo.isLoaded &&
+              (widget.adminScope ? repo.isAdminAuthorized : repo.currentProfile != null)) ...[
             const Text('E1 SESSION READY'),
             Text(widget.adminScope ? 'Scope: ADMIN' : 'Scope: USER'),
             if (!widget.adminScope) ...[
