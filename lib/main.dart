@@ -21,6 +21,7 @@ import 'services/firebase_identity_service.dart';
 import 'services/in_memory_cyclo_repository.dart';
 import 'services/integration_session_factory.dart';
 import 'services/integration_session_gate.dart';
+import 'services/firestore_cyclo_repository.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -101,6 +102,7 @@ class _CycloAppState extends State<CycloApp> {
   );
   final Map<String, CycloUser> accounts = {};
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
+  final _rootNavigator = GlobalKey<NavigatorState>();
   StreamSubscription<User?>? _authSubscription;
   StreamSubscription<String?>? _adminRoleSubscription;
   int _adminWatchGeneration = 0;
@@ -153,6 +155,7 @@ class _CycloAppState extends State<CycloApp> {
     if ((currentUser != null && user?.uid != currentUser!.uid) ||
         (_adminUid != null && user?.uid != _adminUid)) {
       _stopAdminWatch();
+      _rootNavigator.currentState?.popUntil((route) => route.isFirst);
       setState(() {
         currentUser = null;
         _adminUid = null;
@@ -271,6 +274,7 @@ class _CycloAppState extends State<CycloApp> {
   Future<void> _switchMode(bool admin) async {
     if (_switching || !mounted) return;
     _stopAdminWatch();
+    _rootNavigator.currentState?.popUntil((route) => route.isFirst);
     // Hide the protected dashboard immediately, even if sign-out fails.
     setState(() {
       _switching = true;
@@ -336,6 +340,7 @@ class _CycloAppState extends State<CycloApp> {
   Widget build(BuildContext context) {
     return MaterialApp(
       scaffoldMessengerKey: _messengerKey,
+      navigatorKey: _rootNavigator,
       debugShowCheckedModeBanner: false,
       title: widget.integrationSessionFactory == null
           ? 'Cyclo - Recycle Points Tracker' : 'CYCLO · LOCAL EMULATOR',
@@ -388,6 +393,10 @@ class _CycloAppState extends State<CycloApp> {
               adminScope: _adminUid != null,
               factory: widget.integrationSessionFactory!,
               onLogout: _logout,
+              dashboardBuilder: (repo) => repo.adminScope
+                  ? AdminDashboardScreen(repository: repo, adminName: _adminName ?? 'Administrator', onFirebaseLogout: _logout)
+                  : MainNavigation(repository: repo, user: currentUser!, onLogout: _logout,
+                      onSecureAdminPortal: () => _switchMode(true)),
             )
           : _adminName != null
           ? AdminDashboardScreen(
@@ -1002,8 +1011,11 @@ class _MainNavigationState extends State<MainNavigation> {
     setState(_syncSelectedCentre);
   }
 
-  List<RecycleRecord> get records => widget.repository.recordsForUser(widget.user.username);
-  List<AppNotification> get userNotifications => widget.repository.notificationsForUser(widget.user.username);
+  FirestoreCycloRepository? get persistent => widget.repository is FirestoreCycloRepository
+      ? widget.repository as FirestoreCycloRepository : null;
+  String get ownerKey => persistent == null ? widget.user.username : widget.user.uid!;
+  List<RecycleRecord> get records => widget.repository.recordsForUser(ownerKey);
+  List<AppNotification> get userNotifications => widget.repository.notificationsForUser(ownerKey);
 
   final List<Voucher> vouchers = const [
     // Eco-Friendly rewards
@@ -1133,11 +1145,11 @@ class _MainNavigationState extends State<MainNavigation> {
     ),
   ];
 
-  int get totalEarnedPoints => records
+  int get totalEarnedPoints => persistent?.wallet?.earnedPoints ?? records
       .where((record) => record.isApproved && record.pointsCredited)
       .fold(0, (sum, record) => sum + record.effectivePoints);
 
-  int get totalPoints =>
+  int get totalPoints => persistent?.wallet?.availablePoints ??
       totalEarnedPoints - redemptions.fold(0, (sum, record) => sum + record.points);
 
   int get pendingCount => records.where((record) => record.isPending).length;
@@ -1158,6 +1170,16 @@ class _MainNavigationState extends State<MainNavigation> {
     if (widget.firebaseIdentityOnly) {
       throw StateError('Persistent submissions will be enabled after repository integration.');
     }
+    final repo = persistent;
+    if (repo != null) {
+      final selectedMaterial = repo.materialByName(material);
+      final centres = repo.centres.where((c) => c.isActive && c.name == selectedCollectionPoint).toList();
+      if (selectedMaterial == null || centres.length != 1) {
+        throw StateError('Select an active material and collection point.');
+      }
+      await repo.createStagedSubmission(materialId: selectedMaterial.id, centreId: centres.single.id, weight: weight);
+      return;
+    }
     await widget.repository.createSubmission(
       userId: widget.user.username,
       userName: widget.user.fullName,
@@ -1171,7 +1193,7 @@ class _MainNavigationState extends State<MainNavigation> {
   }
 
   void openAdminPortal() {
-    if (widget.firebaseIdentityOnly) {
+    if (widget.firebaseIdentityOnly || persistent != null) {
       final switchPortal = widget.onSecureAdminPortal;
       if (switchPortal == null) return;
       showDialog<bool>(
@@ -1197,7 +1219,7 @@ class _MainNavigationState extends State<MainNavigation> {
   }
 
   void redeemVoucher(Voucher voucher) {
-    if (widget.firebaseIdentityOnly) {
+    if (widget.firebaseIdentityOnly || persistent != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Persistent voucher redemption is not enabled yet.')),
       );
@@ -1261,8 +1283,9 @@ class _MainNavigationState extends State<MainNavigation> {
         onRewards: () => setState(() => selectedIndex = 3),
       ),
       RecycleScreen(
-        collectionPoints: widget.repository.centres,
+        collectionPoints: widget.repository.centres.where((c) => c.isActive).toList(),
         materialRates: widget.repository.materialRates,
+        metadataOnly: persistent != null,
         selectedPoint: selectedCollectionPoint,
         onPointChanged: (value) =>
             setState(() => selectedCollectionPoint = value),
@@ -1280,7 +1303,10 @@ class _MainNavigationState extends State<MainNavigation> {
       ),
       RewardsScreen(
         points: totalPoints,
-        vouchers: vouchers,
+        vouchers: persistent == null ? vouchers : persistent!.vouchers.where((v) => v.isActive).map((v) => Voucher(
+          name: v.name, merchant: v.merchant, category: v.category, description: v.description,
+          terms: v.terms, points: v.pointsCost, icon: Icons.card_giftcard_outlined, color: primaryGreen,
+        )).toList(),
         redemptions: redemptions,
         onRedeem: redeemVoucher,
       ),
@@ -1354,7 +1380,13 @@ class _MainNavigationState extends State<MainNavigation> {
                   ],
                 ),
               Expanded(
-                child: widget.firebaseIdentityOnly
+                child: persistent != null
+                    ? Column(children: [
+                        const Material(color: lightGreen, child: Padding(padding: EdgeInsets.all(8),
+                          child: Text('Assessment mode: recycling details saved to Firestore. Photo upload, points approval and redemption are deferred.'))),
+                        Expanded(child: pageStack),
+                      ])
+                    : widget.firebaseIdentityOnly
                     ? Column(
                         children: [
                           const Material(
@@ -1652,6 +1684,7 @@ class RecycleScreen extends StatefulWidget {
   final Map<String, int> materialRates;
   final String selectedPoint;
   final ValueChanged<String> onPointChanged;
+  final bool metadataOnly;
   final Future<void> Function({
     required String material,
     required double weight,
@@ -1667,6 +1700,7 @@ class RecycleScreen extends StatefulWidget {
     required this.selectedPoint,
     required this.onPointChanged,
     required this.onSubmit,
+    this.metadataOnly = false,
   });
 
   @override
@@ -1750,7 +1784,7 @@ class _RecycleScreenState extends State<RecycleScreen> {
       return;
     }
 
-    if (evidenceBytes == null) {
+    if (!widget.metadataOnly && evidenceBytes == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please upload a photo as recycling evidence.')),
       );
@@ -1765,7 +1799,7 @@ class _RecycleScreenState extends State<RecycleScreen> {
         material: selectedMaterial,
         weight: weight,
         points: points,
-        evidence: evidenceBytes!,
+        evidence: evidenceBytes ?? Uint8List(0),
         evidenceName: evidenceName,
       );
     } catch (error) {
@@ -1784,7 +1818,7 @@ class _RecycleScreenState extends State<RecycleScreen> {
       builder: (dialogContext) => AlertDialog(
         title: const Text('Submission Received!'),
         content: Text(
-          'Your recycling evidence has been submitted.\n\n'
+          '${widget.metadataOnly ? 'Your recycling details have been saved (no photo uploaded).' : 'Your recycling evidence has been submitted.'}\n\n'
           'Collection point: ${widget.selectedPoint}\n'
           'Material: $selectedMaterial\n'
           'Weight: ${weight.toStringAsFixed(1)} kg\n'
@@ -1827,8 +1861,8 @@ class _RecycleScreenState extends State<RecycleScreen> {
           const Text('Submit Your Recycling',
               style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold)),
           const SizedBox(height: 6),
-          const Text(
-            'Visit a collection point first. Upload a clear photo of your recyclables and the weighing scale.',
+          Text(
+            widget.metadataOnly ? 'Enter the material, collection point and measured weight. Photo evidence is deferred in this assessment version.' : 'Visit a collection point first. Upload a clear photo of your recyclables and the weighing scale.',
             style: TextStyle(color: Colors.grey),
           ),
           const SizedBox(height: 22),
@@ -1903,6 +1937,7 @@ class _RecycleScreenState extends State<RecycleScreen> {
             onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 20),
+          if (!widget.metadataOnly) ...[
           const Text('Photo Evidence',
               style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 6),
@@ -1976,6 +2011,7 @@ class _RecycleScreenState extends State<RecycleScreen> {
               ],
             ),
           ),
+          ],
           const SizedBox(height: 20),
           Container(
             padding: const EdgeInsets.all(18),
@@ -2016,8 +2052,8 @@ class _RecycleScreenState extends State<RecycleScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          const Text(
-            'Important: The uploaded photo is supporting evidence, not automatic proof of the actual weight or recycling transaction. Admin verification is still required.',
+          Text(
+            widget.metadataOnly ? 'Saved as a pending record. No points are credited without evidence and approval.' : 'Important: The uploaded photo is supporting evidence, not automatic proof of the actual weight or recycling transaction. Admin verification is still required.',
             style: TextStyle(color: Colors.grey, fontSize: 12),
           ),
         ],
