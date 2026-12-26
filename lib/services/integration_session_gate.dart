@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'firestore_cyclo_repository.dart';
 import 'integration_session_factory.dart';
