@@ -36,6 +36,48 @@ class FirestoreNotificationMapper {
     return value;
   }
 
+  static PersistentNotification _parse(
+    CatalogueDocument doc, String? recipient, {required bool isRead}
+  ) {
+    final d = doc.data;
+    final createdAt = d['created_at'];
+    if (createdAt is! Timestamp) {
+      throw const FormatException('Invalid notification timestamp.');
+    }
+    final type = _text(d, 'type');
+    if (!const ['approved', 'rejected', 'updated', 'status', 'deleted',
+      'material_rate', 'announcement'].contains(type)) {
+      throw const FormatException('Invalid notification type.');
+    }
+    return PersistentNotification(
+      id: doc.id, recipientUid: recipient,
+      title: _text(d, 'title'), message: _text(d, 'message'),
+      type: type, createdAt: createdAt.toDate(), isRead: isRead,
+    );
+  }
+
+  /// Admin view has no user-specific read/hidden state. The legacy read flag
+  /// is only a compatibility placeholder, not a recipient read receipt.
+  static List<PersistentNotification> system(List<CatalogueDocument> docs) {
+    final seen = <String>{};
+    final items = <PersistentNotification>[];
+    for (final doc in docs) {
+      final recipient = doc.data['recipient_uid'];
+      if (!doc.data.containsKey('recipient_uid') ||
+          (recipient != null && (recipient is! String ||
+            recipient.trim().isEmpty || recipient.contains('/'))) ||
+          doc.id.isEmpty || doc.id.contains('/') || !seen.add(doc.id)) {
+        throw const FormatException('Invalid system notification recipient or ID.');
+      }
+      items.add(_parse(doc, recipient as String?, isRead: false));
+    }
+    items.sort((a, b) {
+      final order = b.createdAt.compareTo(a.createdAt);
+      return order == 0 ? a.id.compareTo(b.id) : order;
+    });
+    return List.unmodifiable(items);
+  }
+
   static List<PersistentNotification> merge(
     NotificationDocuments documents, {required String ownerUid}
   ) {
@@ -63,21 +105,8 @@ class FirestoreNotificationMapper {
       if (doc.id.isEmpty || doc.id.contains('/') || !seen.add(doc.id)) {
         throw const FormatException('Invalid or duplicate notification ID.');
       }
-      final createdAt = d['created_at'];
-      if (createdAt is! Timestamp) {
-        throw const FormatException('Invalid notification timestamp.');
-      }
-      final type = _text(d, 'type');
-      if (!const ['approved', 'rejected', 'updated', 'status', 'deleted',
-        'material_rate', 'announcement'].contains(type)) {
-        throw const FormatException('Invalid notification type.');
-      }
       final state = states[doc.id];
-      final item = PersistentNotification(
-        id: doc.id, recipientUid: expectedRecipient,
-        title: _text(d, 'title'), message: _text(d, 'message'),
-        type: type, createdAt: createdAt.toDate(), isRead: state?.$1 ?? false,
-      );
+      final item = _parse(doc, expectedRecipient, isRead: state?.$1 ?? false);
       if (state?.$2 != true) result.add(item);
     }
     for (final doc in documents.personal) {
