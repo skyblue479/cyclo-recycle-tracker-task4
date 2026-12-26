@@ -655,6 +655,49 @@ class FirestoreCycloRepository extends CycloRepository {
     }
   }
 
+  /// Allocate once before a confirmed redemption. The UI must retain this ID
+  /// on uncertain outcomes; a new ID represents a new purchase.
+  String newRedemptionOperationId() {
+    _requireUserScope();
+    return _newCatalogueId('RDM');
+  }
+
+  Future<String> redeemVoucher({
+    required String voucherId,
+    required int expectedPointsCost,
+    required String operationId,
+  }) async {
+    _requireUserScope();
+    if (_source is! FirestoreRedemptionWriter) {
+      throw UnsupportedError('Redemption writer required.');
+    }
+    _validCatalogueId(voucherId);
+    if (!RegExp(r'^RDM-[a-f0-9]{32}$').hasMatch(operationId) ||
+        expectedPointsCost <= 0 || expectedPointsCost > 1000000000) {
+      throw ArgumentError('Invalid redemption input.');
+    }
+    // Do not use cached points or price as authority. The writer verifies
+    // current wallet and voucher snapshots in a transaction.
+    await (_source as FirestoreRedemptionWriter).writeRedemption(
+      sessionUid, operationId, voucherId: voucherId,
+      expectedPointsCost: expectedPointsCost,
+    );
+    if (!sessionActive) return operationId;
+    final profileRead = _profilePending;
+    final redemptionRead = _redemptionPending;
+    if (profileRead != null) {
+      try { await profileRead; } catch (_) { /* Refresh after commit. */ }
+    }
+    if (redemptionRead != null) {
+      try { await redemptionRead; } catch (_) { /* Refresh after commit. */ }
+    }
+    if (!sessionActive) return operationId;
+    try { await refreshOwnProfile(); } catch (_) { /* Committed debit remains successful. */ }
+    if (!sessionActive) return operationId;
+    try { await refreshOwnRedemptions(); } catch (_) { /* Readback error exposed separately. */ }
+    return operationId;
+  }
+
   Future<List<PersistentRedemption>> fetchOwnRedemptions() async {
     await refreshOwnRedemptions();
     _requireSession();
