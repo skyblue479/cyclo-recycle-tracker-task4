@@ -75,6 +75,10 @@ class FirestoreRecordMapper {
         verifiedBy == null || verifiedAt == null)) {
       _invalid('rejection metadata');
     }
+    final evidencePath = _text(d, 'evidence_path', nullable: true);
+    if (status == 'APPROVED' && evidencePath == null) {
+      _invalid('approval requires evidence reference');
+    }
     return PersistentRecycleRecord(
       id: id, userId: ownerUid, userName: _text(d, 'user_name_snapshot')!,
       materialId: _text(d, 'submitted_material_id')!,
@@ -84,7 +88,7 @@ class FirestoreRecordMapper {
       weight: _weight(d, 'submitted_weight_kg')!,
       estimatedPoints: _points(d, 'estimated_points'),
       createdAt: _time(d, 'created_at')!,
-      evidencePath: _text(d, 'evidence_path')!,
+      evidencePath: evidencePath,
       evidenceName: _text(d, 'evidence_name', nullable: true),
       status: status, verifiedMaterialId: verifiedMaterialId,
       verifiedMaterial: verifiedMaterial, verifiedCentreId: verifiedCentreId,
