@@ -82,8 +82,10 @@ service cloud.firestore {
       allow get: if isOwner(uid) || isAdmin();
       allow list: if isAdmin();
       allow create: if validNewProfile(uid);
-      allow update: if isAdmin() && (adjustmentId(request.resource.data.last_operation_id)
-        ? validAdjustmentWalletUpdate(uid) : validApprovalWalletUpdate(uid));
+      allow update: if isRedemptionId(request.resource.data.last_operation_id)
+        ? (isOwner(uid) && validRedemptionWalletUpdate(uid))
+        : (isAdmin() && (adjustmentId(request.resource.data.last_operation_id)
+          ? validAdjustmentWalletUpdate(uid) : validApprovalWalletUpdate(uid)));
       allow delete: if false;
 
       match /notification_states/{notificationId} {
@@ -592,10 +594,76 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // D7.7: one immutable redemption + one exact owner wallet debit.
+    function isRedemptionId(id) {
+      return id is string && id.matches('^RDM-[a-f0-9]{32}$');
+    }
+
+    function validWalletDebit(before, after, id, cost) {
+      return validWalletCounters(before) && validWalletCounters(after)
+        && cost is int && cost > 0 && cost <= 1000000000
+        && before.available_points >= cost
+        && after.diff(before).affectedKeys().hasOnly([
+          'available_points','spent_points','last_operation_id','updated_at'])
+        && after.available_points == before.available_points - cost
+        && after.spent_points == before.spent_points + cost
+        && after.earned_points == before.earned_points
+        && before.last_operation_id != id && after.last_operation_id == id
+        && after.updated_at == request.time;
+    }
+
+    function redemptionWalletMatches(uid, id, cost) {
+      let before = get(/databases/$(database)/documents/users/$(uid));
+      let after = getAfter(/databases/$(database)/documents/users/$(uid));
+      return before != null && after != null
+        && validWalletDebit(before.data, after.data, id, cost);
+    }
+
+    function validRedemptionWalletUpdate(uid) {
+      let id = request.resource.data.last_operation_id;
+      return isRedemptionId(id) && redemptionDebitFromDocument(uid, id);
+    }
+
+    function redemptionDebitFromDocument(uid, id) {
+      let path = /databases/$(database)/documents/redemptions/$(id);
+      let after = getAfter(path);
+      return !exists(path) && after != null
+        && after.data.user_id == uid && after.data.operation_id == id
+        && after.data.redeemed_at == request.time
+        && validWalletDebit(resource.data, request.resource.data, id, after.data.points_spent);
+    }
+
+    function validRedemptionVoucher(d) {
+      let voucher = getAfter(/databases/$(database)/documents/vouchers/$(d.voucher_id));
+      return voucher != null && voucher.data.is_active == true
+        && d.voucher_name == voucher.data.name
+        && d.merchant == voucher.data.merchant
+        && d.points_spent == voucher.data.points_cost;
+    }
+
+    function validRedemptionCreate(id) {
+      let d = request.resource.data;
+      let fields = ['user_id','voucher_id','voucher_name','merchant','points_spent',
+        'code','redeemed_at','expires_at','operation_id'];
+      return isRedemptionId(id) && d.keys().hasAll(fields) && d.keys().hasOnly(fields)
+        && isOwner(d.user_id) && validSubmissionId(d.voucher_id)
+        && d.operation_id == id && d.code == id
+        && d.points_spent is int && d.points_spent > 0
+        && d.points_spent <= 1000000000
+        && d.redeemed_at == request.time && d.expires_at is timestamp
+        // Client SDK cannot add a duration to a server timestamp transform.
+        // Validate a bounded 30-day expiry, within five minutes of commit time.
+        && duration.abs(d.expires_at - request.time - duration.value(30, 'd'))
+          <= duration.value(5, 'm')
+        && validRedemptionVoucher(d)
+        && redemptionWalletMatches(d.user_id, id, d.points_spent);
+    }
+
     match /redemptions/{redemptionId} {
       allow read: if isAdmin() ||
         (signedIn() && resource.data.user_id == request.auth.uid);
-      allow write: if false;
+      allow create: if signedIn() && validRedemptionCreate(redemptionId);
+      allow update, delete: if false;
     }
 
     match /usernames/{normalizedUsername} {
