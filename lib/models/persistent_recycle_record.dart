@@ -14,7 +14,8 @@ class PersistentRecycleRecord {
   final double weight;
   final int estimatedPoints;
   final DateTime createdAt;
-  final String evidencePath;
+  final String? evidencePath;
+  bool get hasEvidenceReference => evidencePath != null;
   final String? evidenceName;
   final String status;
   final String? verifiedMaterialId;
