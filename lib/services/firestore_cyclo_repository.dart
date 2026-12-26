@@ -21,18 +21,25 @@ import 'firestore_record_mapper.dart';
 import 'firestore_notification_mapper.dart';
 import 'firestore_redemption_mapper.dart';
 
-/// One repository per authenticated session. Catalogue and own-profile reads.
+/// One repository per authenticated session, with explicit user/admin scope.
 /// No inheritance from the demo repository; no local mutation fallback.
 class FirestoreCycloRepository extends CycloRepository {
   FirestoreCycloRepository({
     FirebaseAuth? auth,
     FirebaseFirestore? firestore,
-  }) : this.withSource(FirebaseCatalogueSource(auth: auth, firestore: firestore));
+    bool adminScope = false,
+  }) : this.withSource(
+    FirebaseCatalogueSource(auth: auth, firestore: firestore),
+    adminScope: adminScope,
+  );
 
-  FirestoreCycloRepository.withSource(this._source) {
+  FirestoreCycloRepository.withSource(this._source, {this.adminScope = false}) {
     final uid = _source.currentUid;
     if (uid == null || uid.isEmpty) {
       throw StateError('An authenticated session is required.');
+    }
+    if (adminScope && _source is! FirestoreAdminRoleSource) {
+      throw UnsupportedError('Admin scope requires a role data source.');
     }
     sessionUid = uid;
     _subscription = _source.uidChanges.listen(
@@ -42,9 +49,56 @@ class FirestoreCycloRepository extends CycloRepository {
       onError: (Object error) => _invalidate(),
       onDone: _invalidate,
     );
+    if (adminScope) {
+      _roleSubscription = (_source as FirestoreAdminRoleSource)
+          .watchActiveAdminRole(uid).listen(
+        (active) { if (!active) _invalidate(); },
+        onError: (Object error) => _invalidate(),
+        onDone: _invalidate,
+      );
+    }
   }
 
   final FirestoreCatalogueSource _source;
+  final bool adminScope;
+  StreamSubscription<bool>? _roleSubscription;
+  bool _adminAuthorized = false;
+  Future<void>? _adminRolePending;
+
+  bool get isAdminAuthorized => sessionActive && adminScope && _adminAuthorized;
+
+  /// Verify again before privileged operations. A role stream can revoke an
+  /// established session, but cannot grant access by itself.
+  Future<void> verifyAdminSession() {
+    _requireSession();
+    if (!adminScope) throw StateError('Admin scope is required.');
+    return _adminRolePending ??= Future<void>.microtask(_verifyAdminRole)
+        .whenComplete(() { _adminRolePending = null; });
+  }
+
+  Future<void> _verifyAdminRole() async {
+    _requireSession();
+    try {
+      final active = await (_source as FirestoreAdminRoleSource)
+          .readActiveAdminRole(sessionUid);
+      _requireSession();
+      if (!active) throw StateError('Active admin role required.');
+      if (!_adminAuthorized) {
+        _adminAuthorized = true;
+        notifyListeners();
+      }
+      _requireSession();
+    } catch (_) {
+      _invalidate();
+      rethrow;
+    }
+  }
+
+  void _requireUserScope() {
+    _requireSession();
+    if (adminScope) throw StateError('Own-user operations require user scope.');
+  }
+
   late final String sessionUid;
   late final StreamSubscription<String?> _subscription;
   bool _invalidated = false;
@@ -137,6 +191,7 @@ class FirestoreCycloRepository extends CycloRepository {
   void _invalidate() {
     if (_disposed || _invalidated) return;
     _invalidated = true;
+    _adminAuthorized = false;
     _loading = false;
     _error = null;
     _profile = null;
@@ -162,6 +217,7 @@ class FirestoreCycloRepository extends CycloRepository {
   @override
   void dispose() {
     _disposed = true;
+    _adminAuthorized = false;
     _clearRedemptions();
     _redemptionError = null;
     _clearInbox();
@@ -172,6 +228,7 @@ class FirestoreCycloRepository extends CycloRepository {
     _profileError = null;
     _clear();
     unawaited(_subscription.cancel());
+    unawaited(_roleSubscription?.cancel());
     super.dispose();
   }
 
@@ -281,7 +338,7 @@ class FirestoreCycloRepository extends CycloRepository {
 
   /// A failed read must not expose stale spendable points.
   Future<PersistentUserProfile> refreshOwnProfile() {
-    _requireSession();
+    _requireUserScope();
     if (_source is! FirestoreUserSource) {
       throw UnsupportedError('Own-profile reads require a user data source.');
     }
@@ -324,7 +381,7 @@ class FirestoreCycloRepository extends CycloRepository {
   }
 
   Future<void> refreshOwnHistory() {
-    _requireSession();
+    _requireUserScope();
     if (_source is! FirestoreRecordSource) {
       throw UnsupportedError('History reads require a record data source.');
     }
@@ -370,7 +427,7 @@ class FirestoreCycloRepository extends CycloRepository {
   }
 
   Future<void> refreshOwnNotifications() {
-    _requireSession();
+    _requireUserScope();
     if (_source is! FirestoreNotificationSource) {
       throw UnsupportedError('Inbox reads require a notification data source.');
     }
@@ -408,7 +465,7 @@ class FirestoreCycloRepository extends CycloRepository {
   }
 
   Future<void> refreshOwnRedemptions() {
-    _requireSession();
+    _requireUserScope();
     if (_source is! FirestoreRedemptionSource) {
       throw UnsupportedError('Redemption reads require a redemption data source.');
     }
