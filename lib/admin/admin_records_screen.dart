@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/recycle_record.dart';
 import '../services/cyclo_repository.dart';
+import '../services/firestore_cyclo_repository.dart';
 import 'admin_edit_record_screen.dart';
 import 'admin_verify_submission_screen.dart';
 import 'admin_widgets.dart';
@@ -41,7 +42,7 @@ class _AdminRecordsScreenState extends State<AdminRecordsScreen> {
   }
 
   Future<void> _openRecord(RecycleRecord record) async {
-    final page = record.isPending
+    final page = record.isPending && widget.repository is! FirestoreCycloRepository
         ? AdminVerifySubmissionScreen(repository: widget.repository, recordId: record.id, adminName: widget.adminName)
         : AdminEditRecordScreen(repository: widget.repository, recordId: record.id, adminName: widget.adminName);
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
