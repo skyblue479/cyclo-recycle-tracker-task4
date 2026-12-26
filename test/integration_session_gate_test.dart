@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:cyclo_recycle_tracker/services/firestore_catalogue_source.dart';
 import 'package:cyclo_recycle_tracker/services/firestore_cyclo_repository.dart';
 import 'package:cyclo_recycle_tracker/services/integration_session_gate.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'firestore_user_profile_test.dart' show FakeUserSource;
@@ -54,6 +54,19 @@ void main() {
     await source.changes.close();
     await source.roles.close();
   }
+
+  testWidgets('E1-09 loading frame uses the application Material localization', (tester) async {
+    final gate = Completer<void>();
+    source.gate = gate;
+    await tester.pumpWidget(page());
+    expect(find.text('Verifying repository session...'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('E1 SESSION READY'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await cleanup(tester);
+  });
 
   testWidgets('E1-01 user gate loads authoritative profile and catalogue', (tester) async {
     await tester.pumpWidget(page());
