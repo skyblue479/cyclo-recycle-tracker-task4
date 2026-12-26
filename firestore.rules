@@ -79,7 +79,7 @@ service cloud.firestore {
       allow get: if isOwner(uid) || isAdmin();
       allow list: if isAdmin();
       allow create: if validNewProfile(uid);
-      allow update: if isAdmin() && validApprovalWalletUpdate(uid);
+      allow update: if isAdmin() && (validApprovalWalletUpdate(uid) || validAdjustmentWalletUpdate(uid));
       allow delete: if false;
 
       match /notification_states/{notificationId} {
@@ -250,7 +250,7 @@ service cloud.firestore {
       return id.matches('^REC-[a-f0-9]{32}$')
         && before.status == 'PENDING' && before.is_deleted == false
         && before.points_credited == false && before.awarded_points == 0
-        && before.last_operation_id == null
+        && (before.last_operation_id == null || adjustmentId(before.last_operation_id))
         && after.user_id == before.user_id
         && after.last_operation_id == id && after.verified_by == request.auth.uid
         && after.verified_at == request.time && after.updated_at == request.time
@@ -370,12 +370,176 @@ service cloud.firestore {
         && noticeMatchesVerification(d, id);
     }
 
+    // D7.6: each correction/deletion has a fresh immutable operation notice.
+    function adjustmentId(id) {
+      return id is string && id.matches('^ADJ-[a-f0-9]{32}$');
+    }
+
+    function creditedContribution(d) {
+      return d.points_credited == true && d.is_deleted == false ? d.awarded_points : 0;
+    }
+
+    function adjustmentDelta(before, after) {
+      return creditedContribution(after) - creditedContribution(before);
+    }
+
+    function adjustmentTransition(before, after, id) {
+      return before.is_deleted == false && before.user_id == after.user_id
+        && adjustmentId(after.last_operation_id) && after.last_operation_id == id
+        && before.last_operation_id != id && after.updated_at == request.time
+        && before.awarded_points is int && before.awarded_points >= 0
+        && before.awarded_points <= 10000000
+        && after.awarded_points is int && after.awarded_points >= 0
+        && after.awarded_points <= 10000000;
+    }
+
+    function validWalletAdjustment(before, after, id, delta) {
+      return validWalletCounters(before) && validWalletCounters(after)
+        && delta is int && delta != 0 && delta >= -10000000 && delta <= 10000000
+        && after.diff(before).affectedKeys().hasOnly([
+          'available_points','earned_points','last_operation_id','updated_at'])
+        && after.available_points == before.available_points + delta
+        && after.earned_points == before.earned_points + delta
+        && after.spent_points == before.spent_points
+        && before.last_operation_id != id && after.last_operation_id == id
+        && after.updated_at == request.time;
+    }
+
+    function adjustmentWalletMatches(uid, id, delta) {
+      let before = get(/databases/$(database)/documents/users/$(uid));
+      let after = getAfter(/databases/$(database)/documents/users/$(uid));
+      return before != null && after != null
+        && validWalletAdjustment(before.data, after.data, id, delta);
+    }
+
+    function adjustmentWalletFromRecord(uid, op, recordId) {
+      let before = get(/databases/$(database)/documents/records/$(recordId));
+      let after = getAfter(/databases/$(database)/documents/records/$(recordId));
+      return before != null && after != null && before.data.user_id == uid
+        && adjustmentTransition(before.data, after.data, op)
+        && validWalletAdjustment(resource.data, request.resource.data, op,
+          adjustmentDelta(before.data, after.data));
+    }
+
+    function validAdjustmentWalletUpdate(uid) {
+      let op = request.resource.data.last_operation_id;
+      return adjustmentId(op) && adjustmentWalletFromNotice(uid, op);
+    }
+
+    function adjustmentWalletFromNotice(uid, op) {
+      let notice = getAfter(/databases/$(database)/documents/notifications/$(op));
+      return notice != null && notice.data.recipient_uid == uid
+        && notice.data.operation_id == op
+        && validSubmissionId(notice.data.record_id)
+        && adjustmentWalletFromRecord(uid, op, notice.data.record_id);
+    }
+
+    function validAdjustmentNotice(n, before, after, recordId, op) {
+      let fields = ['recipient_uid','title','message','type','record_id','operation_id',
+        'created_by','created_at','previous_award','new_award','points_delta',
+        'previous_status','new_status'];
+      return n.keys().hasAll(fields) && n.keys().hasOnly(fields)
+        && n.recipient_uid == before.user_id && n.record_id == recordId
+        && n.operation_id == op && n.created_by == request.auth.uid
+        && n.created_at == request.time
+        && n.previous_award == creditedContribution(before)
+        && n.new_award == creditedContribution(after)
+        && n.points_delta == adjustmentDelta(before, after)
+        && n.previous_status == before.status
+        && n.new_status == (after.is_deleted ? 'DELETED' : after.status)
+        && ((after.is_deleted == true && n.type == 'deleted'
+          && n.title == 'Submission deleted'
+          && n.message == 'Your recycling submission has been removed.')
+          || (after.is_deleted == false && n.type == 'updated'
+          && n.title == 'Submission updated'
+          && n.message == 'Your recycling submission has been updated.'));
+    }
+
+    function adjustmentNoticeMatches(before, after, recordId, op) {
+      let path = /databases/$(database)/documents/notifications/$(op);
+      let n = getAfter(path);
+      return !exists(path) && n != null
+        && validAdjustmentNotice(n.data, before, after, recordId, op);
+    }
+
+    function adjustmentNoticeFromRecord(n, recordId, op) {
+      let before = get(/databases/$(database)/documents/records/$(recordId));
+      let after = getAfter(/databases/$(database)/documents/records/$(recordId));
+      return before != null && after != null
+        && adjustmentTransition(before.data, after.data, op)
+        && validAdjustmentNotice(n, before.data, after.data, recordId, op);
+    }
+
+    function validAdjustmentNoticeCreate(op) {
+      let n = request.resource.data;
+      return adjustmentId(op) && validSubmissionId(n.record_id)
+        && adjustmentNoticeFromRecord(n, n.record_id, op);
+    }
+
+    function validCorrectionReferences(before, d) {
+      let m = getAfter(/databases/$(database)/documents/materials/$(d.verified_material_id));
+      let c = getAfter(/databases/$(database)/documents/recycling_centres/$(d.verified_centre_id));
+      return m != null && c != null && m.data.is_active == true && c.data.is_active == true
+        && d.verified_material_name == m.data.name && d.verified_centre_name == c.data.name
+        && c.data.accepted_material_ids.hasAny([d.verified_material_id])
+        && (d.status != 'APPROVED' ||
+          d.points_per_kg_at_verification ==
+            (before.status == 'APPROVED' && before.verified_material_id == d.verified_material_id
+              ? before.points_per_kg_at_verification : m.data.points_per_kg));
+    }
+
+    function validCorrectionAward(before, d) {
+      return (d.status == 'APPROVED'
+        && validAnnouncementText(before.evidence_path, 1000)
+        && d.points_credited == true && d.rejection_reason == null
+        && d.points_per_kg_at_verification is int
+        && d.points_per_kg_at_verification > 0 && d.points_per_kg_at_verification <= 10000
+        && d.awarded_points == math.round(d.verified_weight_kg * d.points_per_kg_at_verification))
+        || ((d.status == 'PENDING' || d.status == 'REJECTED')
+          && d.points_credited == false && d.awarded_points == 0
+          && d.points_per_kg_at_verification == null
+          && (d.status == 'PENDING' ? d.rejection_reason == null
+            : validAnnouncementText(d.rejection_reason, 500)));
+    }
+
+    function validRecordCorrection(before, d) {
+      return d.is_deleted == false
+        && d.diff(before).affectedKeys().hasOnly([
+          'status','verified_material_id','verified_material_name','verified_centre_id',
+          'verified_centre_name','verified_weight_kg','points_per_kg_at_verification',
+          'awarded_points','points_credited','rejection_reason','admin_notes',
+          'verified_by','verified_at','last_operation_id','updated_at'])
+        && d.verified_by == request.auth.uid && d.verified_at == request.time
+        && d.admin_notes is string && d.admin_notes.size() <= 1000
+        && validSubmissionId(d.verified_material_id) && validSubmissionId(d.verified_centre_id)
+        && d.verified_weight_kg is number && d.verified_weight_kg > 0 && d.verified_weight_kg <= 1000
+        && validCorrectionAward(before, d) && validCorrectionReferences(before, d);
+    }
+
+    function validSoftDeletion(before, d) {
+      return d.is_deleted == true && d.points_credited == false
+        && d.deleted_by == request.auth.uid && d.deleted_at == request.time
+        && d.diff(before).affectedKeys().hasOnly([
+          'is_deleted','points_credited','deleted_by','deleted_at','last_operation_id','updated_at']);
+    }
+
+    function validRecordAdjustment(recordId) {
+      let before = resource.data;
+      let d = request.resource.data;
+      let op = d.last_operation_id;
+      let delta = adjustmentDelta(before, d);
+      return adjustmentTransition(before, d, op)
+        && (validSoftDeletion(before, d) || validRecordCorrection(before, d))
+        && adjustmentNoticeMatches(before, d, recordId, op)
+        && (delta == 0 || adjustmentWalletMatches(before.user_id, op, delta));
+    }
+
     match /records/{recordId} {
       allow read: if isAdmin() ||
         (signedIn() && resource.data.user_id == request.auth.uid
           && resource.data.is_deleted == false);
       allow create: if signedIn() && validPendingSubmission(recordId);
-      allow update: if isAdmin() && validInitialVerification(recordId);
+      allow update: if isAdmin() && (validInitialVerification(recordId) || validRecordAdjustment(recordId));
       allow delete: if false;
     }
 
@@ -406,7 +570,8 @@ service cloud.firestore {
           || resource.data.recipient_uid == null));
       allow create: if isAdmin() && (validAnnouncement(notificationId)
         || (notificationId.matches('^REC-[a-f0-9]{32}$')
-          && validVerificationNoticeCreate(notificationId)));
+          && validVerificationNoticeCreate(notificationId))
+        || validAdjustmentNoticeCreate(notificationId));
       allow update, delete: if false;
     }
 
