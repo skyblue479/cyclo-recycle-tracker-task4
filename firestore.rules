@@ -57,9 +57,24 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/users/$(uid)).data.username_normalized == name;
     }
 
-    // C2: only atomic zero-balance profile registration is newly allowed.
-    // Other client mutations remain denied. IAM-authorized operations bypass
-    // client rules and must be controlled separately.
+    // D7.1: personal notification state is the only additional client write.
+    // The source notification must exist and be visible to this owner.
+    function validNotificationState(uid, notificationId) {
+      let d = request.resource.data;
+      let notice = /databases/$(database)/documents/notifications/$(notificationId);
+      return isOwner(uid)
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && exists(notice)
+        && (get(notice).data.recipient_uid == uid
+          || get(notice).data.recipient_uid == null)
+        && d.keys().hasAll(['is_read', 'is_hidden', 'updated_at'])
+        && d.keys().hasOnly(['is_read', 'is_hidden', 'updated_at'])
+        && d.is_read is bool && d.is_hidden is bool
+        && (d.is_read || d.is_hidden)
+        && d.updated_at == request.time;
+    }
+
+    // IAM-authorized operations bypass client rules and must be controlled separately.
     match /users/{uid} {
       allow get: if isOwner(uid) || isAdmin();
       allow list: if isAdmin();
@@ -68,7 +83,11 @@ service cloud.firestore {
 
       match /notification_states/{notificationId} {
         allow read: if isOwner(uid);
-        allow write: if false;
+        allow create: if validNotificationState(uid, notificationId);
+        allow update: if validNotificationState(uid, notificationId)
+          && (!resource.data.is_read || request.resource.data.is_read)
+          && (!resource.data.is_hidden || request.resource.data.is_hidden);
+        allow delete: if false;
       }
     }
 
