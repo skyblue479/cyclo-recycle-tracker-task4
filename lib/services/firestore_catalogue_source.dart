@@ -103,13 +103,20 @@ abstract interface class FirestoreRecordAdjustmentWriter {
   });
 }
 
+abstract interface class FirestoreRedemptionWriter {
+  Future<void> writeRedemption(String uid, String operationId, {
+    required String voucherId, required int expectedPointsCost,
+  });
+}
+
 class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     FirestoreUserSource, FirestoreRecordSource, FirestoreNotificationSource,
     FirestoreRedemptionSource, FirestoreAdminRoleSource,
     FirestoreAdminDirectorySource, FirestoreAdminNotificationSource,
     FirestoreNotificationStateWriter, FirestoreCatalogueWriter,
     FirestoreAnnouncementWriter, FirestoreSubmissionWriter,
-    FirestoreVerificationWriter, FirestoreRecordAdjustmentWriter {
+    FirestoreVerificationWriter, FirestoreRecordAdjustmentWriter,
+    FirestoreRedemptionWriter {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -784,5 +791,104 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
         'new_status': delete ? 'DELETED' : status,
       });
     });
+  }
+
+  /// The operation ID is supplied once per user-confirmed purchase and reused
+  /// on retry. Codes are prototype identifiers, not merchant credentials.
+  @override
+  Future<void> writeRedemption(String uid, String operationId, {
+    required String voucherId, required int expectedPointsCost,
+  }) async {
+    _requireRoleOwner(uid);
+    if (!RegExp(r'^RDM-[a-f0-9]{32}$').hasMatch(operationId) ||
+        voucherId.trim().isEmpty || voucherId.contains('/') ||
+        voucherId.length > 128 || expectedPointsCost <= 0 ||
+        expectedPointsCost > 1000000000) {
+      throw ArgumentError('Invalid redemption input.');
+    }
+    final wallet = _db.collection('users').doc(uid);
+    final voucher = _db.collection('vouchers').doc(voucherId);
+    final redemption = _db.collection('redemptions').doc(operationId);
+
+    // An absent document is not readable under owner-only rules. Do not
+    // loosen those rules just to probe for absence. Create-only rules protect
+    // the ID even if a different user's existing document cannot be read.
+    Future<bool> alreadyCommitted() async {
+      _requireRoleOwner(uid);
+      try {
+        final snap = await redemption.get(const GetOptions(source: Source.server));
+        _requireRoleOwner(uid);
+        if (snap.metadata.isFromCache || snap.metadata.hasPendingWrites) {
+          throw StateError('Server-confirmed redemption required.');
+        }
+        final d = snap.data();
+        if (d == null) return false;
+        if (d['user_id'] == uid && d['voucher_id'] == voucherId &&
+            d['operation_id'] == operationId && d['code'] == operationId &&
+            d['points_spent'] == expectedPointsCost &&
+            d['redeemed_at'] is Timestamp && d['expires_at'] is Timestamp) {
+          return true;
+        }
+        throw StateError('Operation ID already used for another redemption.');
+      } on FirebaseException catch (error) {
+        if (error.code == 'permission-denied') return false;
+        rethrow;
+      }
+    }
+
+    if (await alreadyCommitted()) return;
+    try {
+      await _db.runTransaction<void>((tx) async {
+        _requireRoleOwner(uid);
+        final v = (await tx.get(voucher)).data();
+        final p = (await tx.get(wallet)).data();
+        _requireRoleOwner(uid);
+        final cost = v?['points_cost'];
+        final name = v?['name'];
+        final merchant = v?['merchant'];
+        if (v?['is_active'] != true || cost is! int || cost <= 0 ||
+            cost > 1000000000 || name is! String || name.trim().isEmpty ||
+            merchant is! String || merchant.trim().isEmpty) {
+          throw StateError('Voucher is unavailable.');
+        }
+        if (cost != expectedPointsCost) {
+          throw StateError('Voucher cost changed. Refresh and confirm again.');
+        }
+        final available = p?['available_points'];
+        final earned = p?['earned_points'];
+        final spent = p?['spent_points'];
+        if (available is! int || earned is! int || spent is! int ||
+            available < 0 || earned < 0 || spent < 0 ||
+            earned > 1000000000 || available != earned - spent ||
+            p?['last_operation_id'] == operationId) {
+          throw StateError('Invalid wallet counters or completed operation.');
+        }
+        if (available < cost) throw StateError('Insufficient available points.');
+        // The rules bind redeemed_at to server time and validate the
+        // client-computed expiry within five minutes of server time + 30 days.
+        final expiry = DateTime.now().toUtc().add(const Duration(days: 30));
+        _requireRoleOwner(uid);
+        tx.update(wallet, {
+          'available_points': available - cost,
+          'spent_points': spent + cost,
+          'last_operation_id': operationId,
+          'updated_at': FieldValue.serverTimestamp(),
+        });
+        tx.set(redemption, {
+          'user_id': uid, 'voucher_id': voucherId, 'voucher_name': name,
+          'merchant': merchant, 'points_spent': cost, 'code': operationId,
+          'redeemed_at': FieldValue.serverTimestamp(),
+          'expires_at': Timestamp.fromDate(expiry),
+          'operation_id': operationId,
+        });
+      });
+    } catch (_) {
+      // A competing same-ID commit may cause either rules denial or a stale
+      // insufficient-balance error. Never retry debit blindly.
+      var confirmed = false;
+      try { confirmed = await alreadyCommitted(); } catch (_) { /* Preserve original error. */ }
+      _requireRoleOwner(uid);
+      if (!confirmed) rethrow;
+    }
   }
 }
