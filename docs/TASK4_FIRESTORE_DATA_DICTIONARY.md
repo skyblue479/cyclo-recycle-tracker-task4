@@ -83,7 +83,7 @@ Use catalogue lookups for current display labels and accepted materials. Prefer 
 | submitted_weight_kg | number | >0 and <=1000 |
 | points_per_kg_at_submission | integer | Positive rate snapshot |
 | estimated_points | integer | Rounded submitted weight times rate; never credited |
-| evidence_path | string | Private durable evidence object reference; provider TBD |
+| evidence_path | string/null | Null for D7.4 staged metadata; a private durable evidence reference is required before approval |
 | evidence_name | string/null | Optional display filename |
 | status | string | PENDING / APPROVED / REJECTED |
 | verified_material_id | string/null | Selected material at verification/edit |
@@ -104,6 +104,8 @@ Use catalogue lookups for current display labels and accepted materials. Prefer 
 | last_operation_id | string/null | Links wallet mutation and notification when applicable |
 | created_at | timestamp | Server time |
 | updated_at | timestamp | Server time |
+
+D7.4 interim boundary: the development-only createStagedSubmission API stages metadata using null evidence_path and evidence_name. Client creation rules reject non-null evidence and keep all verification fields null. The legacy photo-based createSubmission remains disabled. Phase F must supply durable evidence and a safe attachment transition; D7.5 must deny approval of records without evidence. No fake object paths or discarded photo bytes. Do not expose this staging API in the main UI or deploy the staged rules before the integration review.
 
 Photo upload and record creation must be coordinated; failed writes must not leave accessible orphan objects. No raw evidence in this record. Existing 10 MiB UI input limit is not a Firestore document storage policy. Photo backend remains unresolved.
 
