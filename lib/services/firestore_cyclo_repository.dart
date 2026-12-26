@@ -1001,8 +1001,39 @@ class FirestoreCycloRepository extends CycloRepository {
     await _commitCatalogue('materials', materialId, CatalogueMutation.deactivate, {});
   });
   @override
-  Future<void> sendAnnouncement({required String title, required String message})
-      async => _notReady('sendAnnouncement');
+  Future<void> sendAnnouncement({required String title, required String message}) async {
+    _requireSession();
+    if (!adminScope || _source is! FirestoreAnnouncementWriter) {
+      _notReady('sendAnnouncement');
+    }
+    final cleanTitle = _catalogueText(title, 120);
+    final cleanMessage = _catalogueText(message, 2000);
+    // Generate once per send; transaction retries reuse the same document ID.
+    final operationId = _newCatalogueId('ANN');
+    await verifyAdminSession();
+    _requireSession();
+    try {
+      await (_source as FirestoreAnnouncementWriter).writeAnnouncement(
+        sessionUid, operationId, title: cleanTitle, message: cleanMessage,
+      );
+    } on FirebaseException catch (error) {
+      if (error.code == 'permission-denied') _invalidate();
+      rethrow;
+    }
+    if (!sessionActive) return;
+    final previous = _systemNotificationsPending;
+    if (previous != null) {
+      try { await previous; } catch (_) { /* Refresh again after commit. */ }
+    }
+    if (!sessionActive) return;
+    try {
+      await refreshSystemNotifications();
+    } catch (_) {
+      // A committed announcement is not undone by a readback failure.
+      // The read path clears stale data and exposes systemNotificationsError.
+    }
+  }
+
   /// A successful transaction is authoritative. Refresh separately; do not
   /// report a committed write as rolled back if the subsequent read fails.
   Future<void> _writeNotificationState(String notificationId, {required bool hide}) async {
