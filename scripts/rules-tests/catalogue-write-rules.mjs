@@ -33,7 +33,7 @@ try{
     await setDoc(doc(db,'admins','admin-a'),{is_active:true});
     await setDoc(doc(db,'admins','admin-b'),{is_active:false});
     for(let i=1;i<=8;i++){
-      await setDoc(material(db,'MAT-00'+i),materialData({name:'Material '+i,is_active:i===1||i===8}));
+      await setDoc(material(db,'MAT-00'+i),materialData({name:'Material '+i,is_active:i===1}));
     }
     await setDoc(centre(db,'CTR-001'),centreData());
   });
