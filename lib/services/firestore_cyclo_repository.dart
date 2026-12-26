@@ -844,10 +844,39 @@ class FirestoreCycloRepository extends CycloRepository {
   @override
   Future<void> sendAnnouncement({required String title, required String message})
       async => _notReady('sendAnnouncement');
+  /// A successful transaction is authoritative. Refresh separately; do not
+  /// report a committed write as rolled back if the subsequent read fails.
+  Future<void> _writeNotificationState(String notificationId, {required bool hide}) async {
+    _requireSession();
+    if (adminScope || _source is! FirestoreNotificationStateWriter) {
+      _notReady('Personal notification state write');
+    }
+    if (notificationId.trim().isEmpty || notificationId.contains('/')) {
+      throw ArgumentError('Invalid notification ID.');
+    }
+    await (_source as FirestoreNotificationStateWriter)
+        .writeOwnNotificationState(sessionUid, notificationId, hide: hide);
+    if (!sessionActive) return;
+    // A read begun before commit may contain the old state. Let it finish,
+    // then request a new server snapshot.
+    final previous = _inboxPending;
+    if (previous != null) {
+      try { await previous; } catch (_) { /* Retry with fresh server read. */ }
+    }
+    if (!sessionActive) return;
+    try {
+      await refreshOwnNotifications();
+    } catch (_) {
+      // The write succeeded. The refresh already cleared stale cache and
+      // exposes inboxError for the UI to offer a refresh retry.
+    }
+  }
+
   @override
-  Future<void> markNotificationRead(String notificationId) async =>
-      _notReady('markNotificationRead');
+  Future<void> markNotificationRead(String notificationId) =>
+      _writeNotificationState(notificationId, hide: false);
+
   @override
-  Future<void> deleteNotification(String notificationId) async =>
-      _notReady('deleteNotification');
+  Future<void> deleteNotification(String notificationId) =>
+      _writeNotificationState(notificationId, hide: true);
 }
