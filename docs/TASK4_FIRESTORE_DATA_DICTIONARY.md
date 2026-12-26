@@ -156,7 +156,11 @@ Only owner may write own state, with strict fields. Global notification deletion
 | expires_at | timestamp | 30-day prototype validity, validated |
 | operation_id | string | Retry-safe ID, may equal redemption document ID |
 
-Redemption is immutable for normal users. Create redemption and debit wallet in one validated transaction. No real merchant partnership or real purchase functionality.
+Redemption is immutable for all client roles. Create redemption and debit wallet in one validated transaction. No real merchant partnership or real purchase functionality.
+
+D7.7: the client allocates one RDM-<32 hex> operation ID per user-confirmed purchase, retained for retries. The document ID, operation_id and prototype code are identical; no merchant credential is issued. The writer reads the active voucher and wallet in a transaction and rejects stale expected prices, insufficient funds, malformed wallet counters, and ownership mismatch. Rules independently validate the catalogue cost/name/merchant, exact available debit and spent increment, unchanged earned counter, and creation of the corresponding immutable receipt. Both legs are mandatory; replay of an existing receipt cannot debit again. Same-operation recovery requires a server-confirmed receipt matching owner, voucher, cost and operation ID. Distinct IDs represent distinct purchases. The UI must retain the operation ID when the outcome is uncertain and avoid generating a new one for the same confirmed purchase (Phase E).
+
+redeemed_at is a server timestamp; expires_at is calculated by the client at transaction time and constrained by rules to within five minutes of server commit time plus 30 days. A badly skewed client clock can cause a safe denial. Exact server-derived expiry would require a trusted writer or a revised duration-based schema. Expiry has no automatic refund; any future refund requires separate atomic authorization. This is a prototype receipt, not an externally redeemable voucher. No production deployment performed.
 
 ## 8. vouchers/{voucher_id}
 
