@@ -903,6 +903,45 @@ class FirestoreCycloRepository extends CycloRepository {
     }
     await _commitVerification(recordId, rejectionReason: cleanReason);
   }
+  void _requireAdjustmentWriter(String recordId) {
+    _requireSession();
+    if (!adminScope || _source is! FirestoreRecordAdjustmentWriter) {
+      _notReady('Record adjustment');
+    }
+    if (!RegExp(r'^REC-[a-f0-9]{32}$').hasMatch(recordId)) {
+      throw ArgumentError('Invalid record ID.');
+    }
+  }
+
+  Future<void> _commitAdjustment(String recordId, {
+    required bool delete, String? status, String? materialId, String? centreId,
+    double? weight, String? reason, String? notes,
+  }) async {
+    final op = _newCatalogueId('ADJ');
+    await verifyAdminSession();
+    _requireSession();
+    try {
+      await (_source as FirestoreRecordAdjustmentWriter).writeRecordAdjustment(
+        sessionUid, recordId, op, delete: delete, status: status,
+        materialId: materialId, centreId: centreId, weight: weight,
+        rejectionReason: reason, adminNotes: notes,
+      );
+    } on FirebaseException catch (error) {
+      if (error.code == 'permission-denied') _invalidate();
+      rethrow;
+    }
+    if (!sessionActive) return;
+    for (final pending in [_directoryPending, _systemNotificationsPending]) {
+      if (pending != null) {
+        try { await pending; } catch (_) { /* Refresh after commit. */ }
+      }
+    }
+    if (!sessionActive) return;
+    try { await refreshAdminDirectory(); } catch (_) { /* Readback error exposed separately. */ }
+    if (!sessionActive) return;
+    try { await refreshSystemNotifications(); } catch (_) { /* Readback error exposed separately. */ }
+  }
+
   @override
   Future<void> updateSubmission({
     required String recordId,
@@ -913,10 +952,37 @@ class FirestoreCycloRepository extends CycloRepository {
     required String status,
     required String rejectionReason,
     required String adminNotes,
-  }) async => _notReady('updateSubmission');
+  }) async {
+    _requireAdjustmentWriter(recordId);
+    final state = status.trim().toUpperCase();
+    final reason = rejectionReason.trim();
+    final notes = adminNotes.trim();
+    if (!const ['PENDING','APPROVED','REJECTED'].contains(state) ||
+        !verifiedWeight.isFinite || verifiedWeight <= 0 || verifiedWeight > 1000 ||
+        notes.length > 1000 ||
+        (state == 'REJECTED' && (reason.isEmpty || reason.length > 500))) {
+      throw ArgumentError('Invalid submission correction.');
+    }
+    await verifyAdminSession();
+    await refreshCatalogue();
+    _requireSession();
+    final selectedMaterial = materialByName(material.trim());
+    final matches = centres.where((c) => c.isActive && c.name == collectionPoint.trim()).toList();
+    if (selectedMaterial == null || matches.length != 1 ||
+        !matches.single.acceptedMaterials.contains(selectedMaterial.name)) {
+      throw StateError('Choose a valid active material and unambiguous compatible centre.');
+    }
+    await _commitAdjustment(recordId, delete: false, status: state,
+      materialId: selectedMaterial.id, centreId: matches.single.id,
+      weight: verifiedWeight, reason: state == 'REJECTED' ? reason : null,
+      notes: notes);
+  }
+
   @override
-  Future<void> deleteSubmission(String recordId, {required String deletedBy})
-      async => _notReady('deleteSubmission');
+  Future<void> deleteSubmission(String recordId, {required String deletedBy}) async {
+    _requireAdjustmentWriter(recordId);
+    await _commitAdjustment(recordId, delete: true);
+  }
   // Serialize catalogue writes within this repository. The server rules remain
   // authoritative for role, schema and bounded centre references.
   Future<void> _catalogueWriteTail = Future<void>.value();
