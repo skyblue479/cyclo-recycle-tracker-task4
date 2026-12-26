@@ -60,10 +60,14 @@ abstract interface class FirestoreAdminDirectorySource {
   Future<AdminDirectoryDocuments> readAdminDirectory(String uid);
 }
 
+abstract interface class FirestoreAdminNotificationSource {
+  Future<List<CatalogueDocument>> readSystemNotifications(String uid);
+}
+
 class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     FirestoreUserSource, FirestoreRecordSource, FirestoreNotificationSource,
     FirestoreRedemptionSource, FirestoreAdminRoleSource,
-    FirestoreAdminDirectorySource {
+    FirestoreAdminDirectorySource, FirestoreAdminNotificationSource {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -231,5 +235,19 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
       users: convert(results[0]), admins: convert(results[1]),
       records: convert(results[2]),
     );
+  }
+
+  @override
+  Future<List<CatalogueDocument>> readSystemNotifications(String uid) async {
+    _requireRoleOwner(uid);
+    final snapshot = await _db.collection('notifications')
+        .orderBy('created_at', descending: true)
+        .get(const GetOptions(source: Source.server));
+    _requireRoleOwner(uid);
+    if (snapshot.metadata.isFromCache || snapshot.metadata.hasPendingWrites) {
+      throw StateError('Server-confirmed system notifications required.');
+    }
+    return snapshot.docs.map((doc) => CatalogueDocument(doc.id, doc.data()))
+        .toList(growable: false);
   }
 }
