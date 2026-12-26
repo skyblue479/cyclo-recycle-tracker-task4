@@ -70,11 +70,20 @@ abstract interface class FirestoreNotificationStateWriter {
   );
 }
 
+enum CatalogueMutation { create, update, deactivate }
+
+abstract interface class FirestoreCatalogueWriter {
+  Future<void> writeCatalogueItem(
+    String uid, String collection, String id, CatalogueMutation mutation,
+    Map<String, dynamic> fields,
+  );
+}
+
 class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     FirestoreUserSource, FirestoreRecordSource, FirestoreNotificationSource,
     FirestoreRedemptionSource, FirestoreAdminRoleSource,
     FirestoreAdminDirectorySource, FirestoreAdminNotificationSource,
-    FirestoreNotificationStateWriter {
+    FirestoreNotificationStateWriter, FirestoreCatalogueWriter {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -292,5 +301,40 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
       });
     });
     _requireRoleOwner(uid);
+  }
+
+  @override
+  Future<void> writeCatalogueItem(
+    String uid, String collection, String id, CatalogueMutation mutation,
+    Map<String, dynamic> fields,
+  ) async {
+    _requireRoleOwner(uid);
+    if (!const ['materials', 'recycling_centres'].contains(collection)) {
+      throw ArgumentError('Unsupported writable catalogue collection.');
+    }
+    if (id.trim().isEmpty || id.contains('/') || id.length > 128) {
+      throw ArgumentError('Invalid catalogue document ID.');
+    }
+    final ref = _db.collection(collection).doc(id);
+    await _db.runTransaction<void>((transaction) async {
+      _requireRoleOwner(uid);
+      final snapshot = await transaction.get(ref);
+      if (mutation == CatalogueMutation.create) {
+        if (snapshot.exists) throw StateError('Catalogue document already exists.');
+        transaction.set(ref, {
+          ...fields,
+          'created_at': FieldValue.serverTimestamp(),
+          'updated_at': FieldValue.serverTimestamp(),
+        });
+      } else {
+        if (!snapshot.exists) throw StateError('Catalogue document not found.');
+        transaction.update(ref, {
+          if (mutation == CatalogueMutation.update) ...fields,
+          if (mutation == CatalogueMutation.deactivate) 'is_active': false,
+          'updated_at': FieldValue.serverTimestamp(),
+        });
+      }
+    });
+    // Once commit succeeds, a later session change does not undo that write.
   }
 }
