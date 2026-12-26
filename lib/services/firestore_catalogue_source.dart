@@ -319,6 +319,7 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     await _db.runTransaction<void>((transaction) async {
       _requireRoleOwner(uid);
       final snapshot = await transaction.get(ref);
+      _requireRoleOwner(uid);
       if (mutation == CatalogueMutation.create) {
         if (snapshot.exists) throw StateError('Catalogue document already exists.');
         transaction.set(ref, {
