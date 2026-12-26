@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:firebase_auth/firebase_auth.dart' show User, FirebaseAuthException;
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuth, User, FirebaseAuthException;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter/semantics.dart';
@@ -30,10 +31,14 @@ Future<void> main() async {
   );
   debugPrint('Firebase initialized: ${app.options.projectId}');
 
-  final identityService = FirebaseIdentityService();
-  // C7: let Firebase restore its persisted session. The app verifies the
-  // restored identity and server-side role/profile before displaying a dashboard.
-  runApp(CycloApp(identityService: identityService));
+  final auth = FirebaseAuth.instanceFor(app: app);
+  final db = FirebaseFirestore.instanceFor(app: app);
+  final identityService = FirebaseIdentityService(auth: auth, firestore: db);
+  // Use the verified Firebase session and persistent repository. The separate
+  // emulator entry point continues to inject its own isolated clients.
+  runApp(CycloApp(identityService: identityService,
+    integrationSessionFactory: liveSessionFactory(auth, db)));
+
   if (kIsWeb) {
     SemanticsBinding.instance.ensureSemantics();
   }
@@ -342,8 +347,7 @@ class _CycloAppState extends State<CycloApp> {
       scaffoldMessengerKey: _messengerKey,
       navigatorKey: _rootNavigator,
       debugShowCheckedModeBanner: false,
-      title: widget.integrationSessionFactory == null
-          ? 'Cyclo - Recycle Points Tracker' : 'CYCLO · LOCAL EMULATOR',
+      title: 'Cyclo - Recycle Points Tracker',
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(seedColor: primaryGreen),
