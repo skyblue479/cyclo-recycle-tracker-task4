@@ -20,6 +20,7 @@ import 'firestore_user_mapper.dart';
 import 'firestore_record_mapper.dart';
 import 'firestore_notification_mapper.dart';
 import 'firestore_redemption_mapper.dart';
+import 'firestore_admin_directory_mapper.dart';
 
 /// One repository per authenticated session, with explicit user/admin scope.
 /// No inheritance from the demo repository; no local mutation fallback.
@@ -97,6 +98,64 @@ class FirestoreCycloRepository extends CycloRepository {
   void _requireUserScope() {
     _requireSession();
     if (adminScope) throw StateError('Own-user operations require user scope.');
+  }
+
+  AdminDirectory? _directory;
+  Future<void>? _directoryPending;
+  bool _directoryLoading = false;
+  Object? _directoryError;
+
+  AdminDirectory? get adminDirectory => isAdminAuthorized ? _directory : null;
+  bool get isAdminDirectoryLoaded => adminDirectory != null;
+  bool get isAdminDirectoryLoading => sessionActive && adminScope && _directoryLoading;
+  Object? get adminDirectoryError => sessionActive && adminScope ? _directoryError : null;
+
+  void _clearDirectory() {
+    _directory = null;
+  }
+
+  Future<void> refreshAdminDirectory() {
+    _requireSession();
+    if (!adminScope) throw StateError('Admin scope is required.');
+    if (_source is! FirestoreAdminDirectorySource) {
+      throw UnsupportedError('Admin directory requires an admin data source.');
+    }
+    return _directoryPending ??= Future<void>.microtask(_loadAdminDirectory)
+        .whenComplete(() { _directoryPending = null; });
+  }
+
+  Future<void> _loadAdminDirectory() async {
+    _requireSession();
+    _clearDirectory();
+    _directoryLoading = true;
+    _directoryError = null;
+    notifyListeners();
+    try {
+      await verifyAdminSession();
+      _requireSession();
+      final docs = await (_source as FirestoreAdminDirectorySource)
+          .readAdminDirectory(sessionUid);
+      _requireSession();
+      final mapped = FirestoreAdminDirectoryMapper.map(docs, adminUid: sessionUid);
+      await verifyAdminSession();
+      _requireSession();
+      if (!isAdminAuthorized) throw StateError('Admin authorization ended.');
+      _directory = mapped;
+    } catch (error) {
+      if (sessionActive) {
+        _clearDirectory();
+        _directoryError = error;
+        if (error is FirebaseException && error.code == 'permission-denied') {
+          _invalidate();
+        }
+      }
+      rethrow;
+    } finally {
+      if (sessionActive) {
+        _directoryLoading = false;
+        notifyListeners();
+      }
+    }
   }
 
   late final String sessionUid;
@@ -192,6 +251,9 @@ class FirestoreCycloRepository extends CycloRepository {
     if (_disposed || _invalidated) return;
     _invalidated = true;
     _adminAuthorized = false;
+    _clearDirectory();
+    _directoryLoading = false;
+    _directoryError = null;
     _loading = false;
     _error = null;
     _profile = null;
@@ -218,6 +280,8 @@ class FirestoreCycloRepository extends CycloRepository {
   void dispose() {
     _disposed = true;
     _adminAuthorized = false;
+    _clearDirectory();
+    _directoryError = null;
     _clearRedemptions();
     _redemptionError = null;
     _clearInbox();
@@ -523,10 +587,12 @@ class FirestoreCycloRepository extends CycloRepository {
     throw UnsupportedError('$operation is not enabled in the current repository slice.');
   }
 
-  // Deliberately empty caches until their authorized read paths are implemented.
+  List<PersistentRecycleRecord> get _visibleRecords =>
+      adminScope ? (adminDirectory?.records ?? const []) : history;
+
   @override
   List<RecycleRecord> get records => List.unmodifiable(
-    history.map((record) => record.toLegacyRecord()),
+    _visibleRecords.map((record) => record.toLegacyRecord()),
   );
   @override
   List<AppNotification> get notifications => List.unmodifiable(
@@ -534,32 +600,52 @@ class FirestoreCycloRepository extends CycloRepository {
   );
   @override
   List<CycloUser> get users {
+    if (adminScope) {
+      return List.unmodifiable((adminDirectory?.users ?? const <PersistentUserProfile>[])
+          .map((profile) => profile.legacyUser));
+    }
     final profile = currentProfile;
     return profile == null ? const [] : List.unmodifiable([profile.legacyUser]);
   }
   @override
-  List<AdminAccount> get admins => const [];
+  List<AdminAccount> get admins => List.unmodifiable(
+    (adminDirectory?.admins ?? const <PersistentAdminProfile>[])
+        .map((profile) => profile.legacyAdmin),
+  );
 
   @override
-  List<RecycleRecord> recordsForUser(String userId) =>
-      sessionActive && userId == sessionUid ? records : const [];
+  List<RecycleRecord> recordsForUser(String userId) {
+    if (adminScope) {
+      return List.unmodifiable(records.where((record) => record.userId == userId));
+    }
+    return sessionActive && userId == sessionUid ? records : const [];
+  }
   @override
   List<AppNotification> notificationsForUser(String userId) =>
       sessionActive && userId == sessionUid ? notifications : const [];
   @override
   RecycleRecord? recordById(String id) {
-    for (final record in history) {
+    for (final record in _visibleRecords) {
       if (record.id == id) return record.toLegacyRecord();
     }
     return null;
   }
 
   @override
-  Future<List<RecycleRecord>> fetchRecords() async =>
-      fetchRecordsForUser(sessionUid);
+  Future<List<RecycleRecord>> fetchRecords() async {
+    if (!adminScope) return fetchRecordsForUser(sessionUid);
+    await refreshAdminDirectory();
+    _requireSession();
+    return records;
+  }
   @override
   Future<List<RecycleRecord>> fetchRecordsForUser(String userId) async {
     _requireSession();
+    if (adminScope) {
+      await refreshAdminDirectory();
+      _requireSession();
+      return recordsForUser(userId);
+    }
     if (userId != sessionUid) throw StateError('Record owner mismatch.');
     await refreshOwnHistory();
     _requireSession();
@@ -572,12 +658,26 @@ class FirestoreCycloRepository extends CycloRepository {
     return notifications;
   }
   @override
-  Future<List<CycloUser>> fetchUsers() async => _notReady('fetchUsers');
+  Future<List<CycloUser>> fetchUsers() async {
+    if (!adminScope) _notReady('fetchUsers');
+    await refreshAdminDirectory();
+    _requireSession();
+    return users;
+  }
   @override
-  Future<List<AdminAccount>> fetchAdmins() async => _notReady('fetchAdmins');
+  Future<List<AdminAccount>> fetchAdmins() async {
+    if (!adminScope) _notReady('fetchAdmins');
+    await refreshAdminDirectory();
+    _requireSession();
+    return admins;
+  }
   @override
   Future<RecycleRecord?> fetchRecordById(String id) async {
-    await refreshOwnHistory();
+    if (adminScope) {
+      await refreshAdminDirectory();
+    } else {
+      await refreshOwnHistory();
+    }
     _requireSession();
     return recordById(id);
   }
