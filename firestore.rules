@@ -97,14 +97,92 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // D7.2: bounded catalogue schema and reference validation.
+    function validLabel(v, maxLength) {
+      return v is string && v.size() <= maxLength && v.matches('.*[^\\s].*');
+    }
+
+    function optionalNonnegative(v) {
+      return v == null || (v is number && v >= 0 && v <= 1000000);
+    }
+
+    function validMaterial(d) {
+      return d.keys().hasAll(['name','points_per_kg','is_active','created_at','updated_at'])
+        && d.keys().hasOnly(['name','points_per_kg','is_active','rm_per_kg',
+          'co2_kg_per_kg','created_at','updated_at'])
+        && validLabel(d.name, 100)
+        && d.points_per_kg is int && d.points_per_kg > 0 && d.points_per_kg <= 10000
+        && d.is_active is bool
+        && optionalNonnegative(d.get('rm_per_kg', null))
+        && optionalNonnegative(d.get('co2_kg_per_kg', null))
+        && d.created_at is timestamp && d.updated_at == request.time;
+    }
+
+    function materialExists(id) {
+      return id is string && id.size() > 0 && id.size() <= 128
+        && !id.matches('.*/.*')
+        && exists(/databases/$(database)/documents/materials/$(id));
+    }
+
+    function materialActive(id) {
+      return get(/databases/$(database)/documents/materials/$(id)).data.is_active == true;
+    }
+
+    // At most eight references so rule document lookups remain bounded.
+    function validCentreMaterials(ids, active) {
+      return ids is list && ids.size() <= 8 && ids.toSet().size() == ids.size()
+        && (ids.size() < 1 || materialExists(ids[0]))
+        && (ids.size() < 2 || materialExists(ids[1]))
+        && (ids.size() < 3 || materialExists(ids[2]))
+        && (ids.size() < 4 || materialExists(ids[3]))
+        && (ids.size() < 5 || materialExists(ids[4]))
+        && (ids.size() < 6 || materialExists(ids[5]))
+        && (ids.size() < 7 || materialExists(ids[6]))
+        && (ids.size() < 8 || materialExists(ids[7]))
+        && (!active ||
+          ((ids.size() >= 1 && materialActive(ids[0]))
+          || (ids.size() >= 2 && materialActive(ids[1]))
+          || (ids.size() >= 3 && materialActive(ids[2]))
+          || (ids.size() >= 4 && materialActive(ids[3]))
+          || (ids.size() >= 5 && materialActive(ids[4]))
+          || (ids.size() >= 6 && materialActive(ids[5]))
+          || (ids.size() >= 7 && materialActive(ids[6]))
+          || (ids.size() >= 8 && materialActive(ids[7]))));
+    }
+
+    function validCentre(d) {
+      return d.keys().hasAll(['name','address','operating_hours','note',
+          'latitude','longitude','accepted_material_ids','is_active','created_at','updated_at'])
+        && d.keys().hasOnly(['name','address','operating_hours','note',
+          'latitude','longitude','accepted_material_ids','is_active','created_at','updated_at'])
+        && validLabel(d.name, 150) && validLabel(d.address, 500)
+        && d.operating_hours is string && d.operating_hours.size() <= 500
+        && d.note is string && d.note.size() <= 1000
+        && ((d.latitude == null && d.longitude == null)
+          || (d.latitude is number && d.longitude is number
+            && d.latitude >= -90 && d.latitude <= 90
+            && d.longitude >= -180 && d.longitude <= 180))
+        && d.is_active is bool
+        && validCentreMaterials(d.accepted_material_ids, d.is_active)
+        && d.created_at is timestamp && d.updated_at == request.time;
+    }
+
     match /materials/{materialId} {
       allow read: if signedIn();
-      allow write: if false;
+      allow create: if isAdmin() && validMaterial(request.resource.data)
+        && request.resource.data.created_at == request.time;
+      allow update: if isAdmin() && validMaterial(request.resource.data)
+        && request.resource.data.created_at == resource.data.created_at;
+      allow delete: if false;
     }
 
     match /recycling_centres/{centreId} {
       allow read: if signedIn();
-      allow write: if false;
+      allow create: if isAdmin() && validCentre(request.resource.data)
+        && request.resource.data.created_at == request.time;
+      allow update: if isAdmin() && validCentre(request.resource.data)
+        && request.resource.data.created_at == resource.data.created_at;
+      allow delete: if false;
     }
 
     match /vouchers/{voucherId} {
