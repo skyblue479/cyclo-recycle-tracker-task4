@@ -486,7 +486,7 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
         (approve && (materialId == null || materialId.trim().isEmpty ||
           materialId.contains('/') || materialId.length > 128 ||
           weight == null || !weight.isFinite || weight <= 0 || weight > 1000)) ||
-        (!approve && (materialId != null || weight != null ||
+        (rejectionReason != null && (materialId != null || weight != null ||
           rejectionReason.trim().isEmpty || rejectionReason.length > 500))) {
       throw ArgumentError('Invalid verification input.');
     }
@@ -508,6 +508,7 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
         throw StateError('Invalid record owner.');
       }
       final priorNotice = await transaction.get(notice);
+      _requireRoleOwner(uid);
       final expectedStatus = approve ? 'APPROVED' : 'REJECTED';
       // Idempotent exact repeat of the same completed decision.
       if (d['status'] == expectedStatus &&
