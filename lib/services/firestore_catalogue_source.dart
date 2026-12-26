@@ -90,12 +90,19 @@ abstract interface class FirestoreSubmissionWriter {
   });
 }
 
+abstract interface class FirestoreVerificationWriter {
+  Future<void> writeInitialVerification(String uid, String recordId, {
+    String? materialId, double? weight, String? rejectionReason,
+  });
+}
+
 class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     FirestoreUserSource, FirestoreRecordSource, FirestoreNotificationSource,
     FirestoreRedemptionSource, FirestoreAdminRoleSource,
     FirestoreAdminDirectorySource, FirestoreAdminNotificationSource,
     FirestoreNotificationStateWriter, FirestoreCatalogueWriter,
-    FirestoreAnnouncementWriter, FirestoreSubmissionWriter {
+    FirestoreAnnouncementWriter, FirestoreSubmissionWriter,
+    FirestoreVerificationWriter {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -465,6 +472,129 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
       });
       // No record read: missing records have no owner to authorize the read.
       // Create-only rules reject an existing ID instead of overwriting it.
+    });
+  }
+
+  /// All reads precede writes; Firestore retries on conflicting snapshots.
+  @override
+  Future<void> writeInitialVerification(String uid, String recordId, {
+    String? materialId, double? weight, String? rejectionReason,
+  }) async {
+    _requireRoleOwner(uid);
+    final approve = rejectionReason == null;
+    if (!RegExp(r'^REC-[a-f0-9]{32}$').hasMatch(recordId) ||
+        (approve && (materialId == null || materialId.trim().isEmpty ||
+          materialId.contains('/') || materialId.length > 128 ||
+          weight == null || !weight.isFinite || weight <= 0 || weight > 1000)) ||
+        (!approve && (materialId != null || weight != null ||
+          rejectionReason.trim().isEmpty || rejectionReason.length > 500))) {
+      throw ArgumentError('Invalid verification input.');
+    }
+    final role = _db.collection('admins').doc(uid);
+    final record = _db.collection('records').doc(recordId);
+    final notice = _db.collection('notifications').doc(recordId);
+    await _db.runTransaction<void>((transaction) async {
+      _requireRoleOwner(uid);
+      final admin = await transaction.get(role);
+      if (!_validAdminRole(admin.data())) {
+        throw StateError('Active admin role required.');
+      }
+      final d = (await transaction.get(record)).data();
+      if (d == null || d['is_deleted'] != false) {
+        throw StateError('Submission not found.');
+      }
+      final owner = d['user_id'];
+      if (owner is! String || owner.isEmpty || owner.contains('/')) {
+        throw StateError('Invalid record owner.');
+      }
+      final priorNotice = await transaction.get(notice);
+      final expectedStatus = approve ? 'APPROVED' : 'REJECTED';
+      // Idempotent exact repeat of the same completed decision.
+      if (d['status'] == expectedStatus &&
+          d['last_operation_id'] == recordId && d['verified_by'] == uid &&
+          priorNotice.exists &&
+          (approve
+            ? d['verified_material_id'] == materialId && d['verified_weight_kg'] == weight
+            : d['rejection_reason'] == rejectionReason)) {
+        return;
+      }
+      if (d['status'] != 'PENDING' || d['points_credited'] != false ||
+          d['awarded_points'] != 0 || d['last_operation_id'] != null ||
+          priorNotice.exists) {
+        throw StateError('Only an unverified pending submission may be decided.');
+      }
+      final update = <String, dynamic>{
+        'status': expectedStatus,
+        'verified_by': uid,
+        'verified_at': FieldValue.serverTimestamp(),
+        'updated_at': FieldValue.serverTimestamp(),
+        'last_operation_id': recordId,
+      };
+      if (approve) {
+        final path = d['evidence_path'];
+        if (path is! String || path.trim().isEmpty) {
+          throw StateError('Evidence must be attached before approval.');
+        }
+        final material = (await transaction.get(
+          _db.collection('materials').doc(materialId!),
+        )).data();
+        final rate = material?['points_per_kg'];
+        final name = material?['name'];
+        if (material?['is_active'] != true || rate is! int || rate <= 0 ||
+            rate > 10000 || name is! String || name.trim().isEmpty) {
+          throw StateError('Invalid verified material.');
+        }
+        final wallet = _db.collection('users').doc(owner);
+        final p = (await transaction.get(wallet)).data();
+        final available = p?['available_points'];
+        final earned = p?['earned_points'];
+        final spent = p?['spent_points'];
+        final award = (weight! * rate).round();
+        if (available is! int || earned is! int || spent is! int ||
+            available < 0 || earned < 0 || spent < 0 ||
+            available != earned - spent || earned + award > 1000000000 ||
+            p?['last_operation_id'] == recordId) {
+          throw StateError('Invalid wallet counters.');
+        }
+        _requireRoleOwner(uid);
+        update.addAll({
+          'verified_material_id': materialId,
+          'verified_material_name': name,
+          'verified_weight_kg': weight,
+          'points_per_kg_at_verification': rate,
+          'awarded_points': award,
+          'points_credited': true,
+          'rejection_reason': null,
+        });
+        transaction.update(wallet, {
+          'available_points': available + award,
+          'earned_points': earned + award,
+          'last_operation_id': recordId,
+          'updated_at': FieldValue.serverTimestamp(),
+        });
+      } else {
+        update.addAll({
+          'verified_material_id': null,
+          'verified_material_name': null,
+          'verified_weight_kg': null,
+          'points_per_kg_at_verification': null,
+          'awarded_points': 0,
+          'points_credited': false,
+          'rejection_reason': rejectionReason,
+        });
+      }
+      _requireRoleOwner(uid);
+      transaction.update(record, update);
+      transaction.set(notice, {
+        'recipient_uid': owner,
+        'title': approve ? 'Submission approved' : 'Submission rejected',
+        'message': approve ? 'Your recycling submission has been approved.' : rejectionReason,
+        'type': approve ? 'approved' : 'rejected',
+        'record_id': recordId,
+        'operation_id': recordId,
+        'created_by': uid,
+        'created_at': FieldValue.serverTimestamp(),
+      });
     });
   }
 }
