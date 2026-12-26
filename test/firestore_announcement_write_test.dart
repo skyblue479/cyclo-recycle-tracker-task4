@@ -24,7 +24,9 @@ class FakeAnnouncementWriter extends FakeSystemSource
     if (existing.isNotEmpty) {
       final d = existing.single.data;
       if (d['title'] == title && d['message'] == message &&
-          d['created_by'] == uid) return;
+          d['created_by'] == uid) {
+        return;
+      }
       throw StateError('Operation already used.');
     }
     notices = [...notices, CatalogueDocument(operationId, {
