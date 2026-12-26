@@ -787,6 +787,38 @@ class FirestoreCycloRepository extends CycloRepository {
   Future<void> updateAdmin(AdminAccount admin) async => _notReady('updateAdmin');
   @override
   Future<void> deleteAdmin(String username) async => _notReady('deleteAdmin');
+  /// Development-only metadata staging. The photo-based UI contract remains
+  /// disabled until Phase F can persist and verify evidence.
+  Future<String> createStagedSubmission({
+    required String materialId, required String centreId, required double weight,
+  }) async {
+    _requireUserScope();
+    if (_source is! FirestoreSubmissionWriter) {
+      throw UnsupportedError('Submission writer required.');
+    }
+    _validCatalogueId(materialId);
+    _validCatalogueId(centreId);
+    if (!weight.isFinite || weight <= 0 || weight > 1000) {
+      throw ArgumentError('Weight must be greater than zero and at most 1000 kg.');
+    }
+    final id = _newCatalogueId('REC');
+    await (_source as FirestoreSubmissionWriter).writePendingSubmission(
+      sessionUid, id, materialId: materialId, centreId: centreId, weight: weight,
+    );
+    if (!sessionActive) return id;
+    final previous = _historyPending;
+    if (previous != null) {
+      try { await previous; } catch (_) { /* Read again after commit. */ }
+    }
+    if (!sessionActive) return id;
+    try {
+      await refreshOwnHistory();
+    } catch (_) {
+      // The committed record remains persisted even if readback fails.
+    }
+    return id;
+  }
+
   @override
   Future<void> createSubmission({
     required String userId,
