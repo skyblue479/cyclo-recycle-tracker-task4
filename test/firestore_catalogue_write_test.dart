@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:cyclo_recycle_tracker/models/collection_point.dart';
 import 'package:cyclo_recycle_tracker/models/material_item.dart';
 import 'package:cyclo_recycle_tracker/services/firestore_catalogue_source.dart';
@@ -5,11 +8,10 @@ import 'package:cyclo_recycle_tracker/services/firestore_cyclo_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'firestore_admin_scope_test.dart' show FakeRoleSource;
-import 'firestore_cyclo_repository_test.dart' show FakeCatalogueSource;
 
 class FakeCatalogueWriter extends FakeRoleSource implements FirestoreCatalogueWriter {
-  final seed = FakeCatalogueSource('admin-uid').seed
-      .map((row) => Map<String,dynamic>.from(row)).toList();
+  final seed = (jsonDecode(File('scripts/catalogue.json').readAsStringSync()) as List)
+      .cast<Map<String, dynamic>>();
   int writes = 0;
   Object? writeFailure;
   bool failReadAfterWrite = false;
