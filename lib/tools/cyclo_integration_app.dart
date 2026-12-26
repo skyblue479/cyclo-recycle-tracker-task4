@@ -41,6 +41,6 @@ Future<void> main() async {
     debugPrint('E1 startup blocked: ${error.runtimeType}');
     runApp(const MaterialApp(home: Scaffold(body: Center(
       child: Text('Local integration startup failed. Check emulator setup. No live fallback.'),
-    )))));
+    ))));
   }
 }
