@@ -79,7 +79,8 @@ service cloud.firestore {
       allow get: if isOwner(uid) || isAdmin();
       allow list: if isAdmin();
       allow create: if validNewProfile(uid);
-      allow update, delete: if false;
+      allow update: if isAdmin() && validApprovalWalletUpdate(uid);
+      allow delete: if false;
 
       match /notification_states/{notificationId} {
         allow read: if isOwner(uid);
@@ -244,16 +245,141 @@ service cloud.firestore {
         && validSubmissionReferences(d);
     }
 
+    // D7.5: a one-time PENDING transition; later editing/reversal is separate.
+    function verificationTransition(before, after, id) {
+      return id.matches('^REC-[a-f0-9]{32}$')
+        && before.status == 'PENDING' && before.is_deleted == false
+        && before.points_credited == false && before.awarded_points == 0
+        && before.last_operation_id == null
+        && after.user_id == before.user_id
+        && after.last_operation_id == id && after.verified_by == request.auth.uid
+        && after.verified_at == request.time && after.updated_at == request.time
+        && (after.status == 'APPROVED' || after.status == 'REJECTED');
+    }
+
+    function validWalletCounters(d) {
+      return d.available_points is int && d.earned_points is int
+        && d.spent_points is int
+        && d.available_points >= 0 && d.earned_points >= 0
+        && d.spent_points >= 0 && d.earned_points <= 1000000000
+        && d.available_points == d.earned_points - d.spent_points;
+    }
+
+    function validWalletCredit(before, after, id, award) {
+      return validWalletCounters(before) && validWalletCounters(after)
+        && award is int && award >= 0 && award <= 10000000
+        && after.diff(before).affectedKeys().hasOnly([
+          'available_points','earned_points','last_operation_id','updated_at'])
+        && after.available_points == before.available_points + award
+        && after.earned_points == before.earned_points + award
+        && after.spent_points == before.spent_points
+        && before.last_operation_id != id && after.last_operation_id == id
+        && after.updated_at == request.time;
+    }
+
+    function walletMatchesApproval(uid, id, award) {
+      let before = get(/databases/$(database)/documents/users/$(uid));
+      let after = getAfter(/databases/$(database)/documents/users/$(uid));
+      return before != null && after != null
+        && validWalletCredit(before.data, after.data, id, award);
+    }
+
+    function walletCreditForRecord(uid, id) {
+      let before = get(/databases/$(database)/documents/records/$(id));
+      let after = getAfter(/databases/$(database)/documents/records/$(id));
+      return before != null && after != null
+        && verificationTransition(before.data, after.data, id)
+        && before.data.user_id == uid && after.data.status == 'APPROVED'
+        && after.data.points_credited == true
+        && validWalletCredit(resource.data, request.resource.data, id, after.data.awarded_points);
+    }
+
+    function validApprovalWalletUpdate(uid) {
+      let id = request.resource.data.last_operation_id;
+      return id is string && id.matches('^REC-[a-f0-9]{32}$')
+        && walletCreditForRecord(uid, id);
+    }
+
+    function validVerificationNotice(n, record, id) {
+      let fields = ['recipient_uid','title','message','type','record_id',
+        'operation_id','created_by','created_at'];
+      return n.keys().hasAll(fields) && n.keys().hasOnly(fields)
+        && n.recipient_uid == record.user_id
+        && n.record_id == id && n.operation_id == id
+        && n.created_by == request.auth.uid && n.created_at == request.time
+        && ((record.status == 'APPROVED' && n.type == 'approved'
+          && n.title == 'Submission approved'
+          && n.message == 'Your recycling submission has been approved.')
+          || (record.status == 'REJECTED' && n.type == 'rejected'
+          && n.title == 'Submission rejected' && n.message == record.rejection_reason));
+    }
+
+    function noticeMatchesVerification(d, id) {
+      let notice = /databases/$(database)/documents/notifications/$(id);
+      let after = getAfter(notice);
+      return !exists(notice) && after != null
+        && validVerificationNotice(after.data, d, id);
+    }
+
+    function validVerificationNoticeCreate(id) {
+      let before = get(/databases/$(database)/documents/records/$(id));
+      let after = getAfter(/databases/$(database)/documents/records/$(id));
+      return before != null && after != null
+        && verificationTransition(before.data, after.data, id)
+        && validVerificationNotice(request.resource.data, after.data, id);
+    }
+
+    function validVerifiedMaterial(d) {
+      let material = getAfter(/databases/$(database)/documents/materials/$(d.verified_material_id));
+      return material != null && material.data.is_active == true
+        && d.verified_material_name == material.data.name
+        && d.points_per_kg_at_verification == material.data.points_per_kg
+        && d.awarded_points == math.round(d.verified_weight_kg * d.points_per_kg_at_verification);
+    }
+
+    function validInitialApproval(before, d, id) {
+      return before.evidence_path is string && before.evidence_path.size() > 0
+        && d.points_credited == true && d.awarded_points is int && d.awarded_points >= 0
+        && d.rejection_reason == null
+        && validSubmissionId(d.verified_material_id)
+        && d.verified_weight_kg is number && d.verified_weight_kg > 0
+        && d.verified_weight_kg <= 1000
+        && d.points_per_kg_at_verification is int
+        && d.points_per_kg_at_verification > 0 && d.points_per_kg_at_verification <= 10000
+        && validVerifiedMaterial(d)
+        && walletMatchesApproval(d.user_id, id, d.awarded_points);
+    }
+
+    function validInitialRejection(d) {
+      return d.points_credited == false && d.awarded_points is int && d.awarded_points == 0
+        && d.verified_material_id == null && d.verified_material_name == null
+        && d.verified_weight_kg == null && d.points_per_kg_at_verification == null
+        && validAnnouncementText(d.rejection_reason, 500);
+    }
+
+    function validInitialVerification(id) {
+      let before = resource.data;
+      let d = request.resource.data;
+      return verificationTransition(before, d, id)
+        && d.diff(before).affectedKeys().hasOnly([
+          'status','verified_material_id','verified_material_name','verified_weight_kg',
+          'points_per_kg_at_verification','awarded_points','points_credited',
+          'rejection_reason','verified_by','verified_at','last_operation_id','updated_at'])
+        && ((d.status == 'APPROVED' && validInitialApproval(before, d, id))
+          || (d.status == 'REJECTED' && validInitialRejection(d)))
+        && noticeMatchesVerification(d, id);
+    }
+
     match /records/{recordId} {
       allow read: if isAdmin() ||
         (signedIn() && resource.data.user_id == request.auth.uid
           && resource.data.is_deleted == false);
       allow create: if signedIn() && validPendingSubmission(recordId);
-      allow update, delete: if false;
+      allow update: if isAdmin() && validInitialVerification(recordId);
+      allow delete: if false;
     }
 
-    // D7.3: announcements only. Record-event notifications remain denied
-    // until their corresponding atomic record/wallet rules are introduced.
+    // D7.3 broadcasts and D7.5 atomic initial verification notifications.
     function validAnnouncementText(value, limit) {
       return value is string && value.size() <= limit
         && value.matches('(?s).*[^\\s].*');
@@ -278,7 +404,9 @@ service cloud.firestore {
       allow read: if isAdmin() ||
         (signedIn() && (resource.data.recipient_uid == request.auth.uid
           || resource.data.recipient_uid == null));
-      allow create: if isAdmin() && validAnnouncement(notificationId);
+      allow create: if isAdmin() && (validAnnouncement(notificationId)
+        || (notificationId.matches('^REC-[a-f0-9]{32}$')
+          && validVerificationNoticeCreate(notificationId)));
       allow update, delete: if false;
     }
 
