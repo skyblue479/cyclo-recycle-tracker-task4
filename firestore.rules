@@ -12,9 +12,12 @@ service cloud.firestore {
     // Admin documents are provisioned through trusted IAM/console access.
     // Clients cannot create or modify them, including their own.
     function isAdmin() {
-      return signedIn()
-        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.is_active == true;
+      return signedIn() && activeAdminDocument(request.auth.uid);
+    }
+
+    function activeAdminDocument(uid) {
+      let admin = get(/databases/$(database)/documents/admins/$(uid));
+      return admin != null && admin.data.is_active == true;
     }
 
     // C2: initial profile + unique username reservation must be created
@@ -79,7 +82,8 @@ service cloud.firestore {
       allow get: if isOwner(uid) || isAdmin();
       allow list: if isAdmin();
       allow create: if validNewProfile(uid);
-      allow update: if isAdmin() && (validApprovalWalletUpdate(uid) || validAdjustmentWalletUpdate(uid));
+      allow update: if isAdmin() && (adjustmentId(request.resource.data.last_operation_id)
+        ? validAdjustmentWalletUpdate(uid) : validApprovalWalletUpdate(uid));
       allow delete: if false;
 
       match /notification_states/{notificationId} {
@@ -418,8 +422,11 @@ service cloud.firestore {
     function adjustmentWalletFromRecord(uid, op, recordId) {
       let before = get(/databases/$(database)/documents/records/$(recordId));
       let after = getAfter(/databases/$(database)/documents/records/$(recordId));
+      // The record's own update rule enforces the complete transition. This
+      // leg only authorizes a linked, changed record and the exact wallet delta.
       return before != null && after != null && before.data.user_id == uid
-        && adjustmentTransition(before.data, after.data, op)
+        && before.data.last_operation_id != op && after.data.last_operation_id == op
+        && after.data.updated_at == request.time
         && validWalletAdjustment(resource.data, request.resource.data, op,
           adjustmentDelta(before.data, after.data));
     }
@@ -441,21 +448,23 @@ service cloud.firestore {
       let fields = ['recipient_uid','title','message','type','record_id','operation_id',
         'created_by','created_at','previous_award','new_award','points_delta',
         'previous_status','new_status'];
+      let previous = creditedContribution(before);
+      let next = creditedContribution(after);
       return n.keys().hasAll(fields) && n.keys().hasOnly(fields)
         && n.recipient_uid == before.user_id && n.record_id == recordId
         && n.operation_id == op && n.created_by == request.auth.uid
         && n.created_at == request.time
-        && n.previous_award == creditedContribution(before)
-        && n.new_award == creditedContribution(after)
-        && n.points_delta == adjustmentDelta(before, after)
+        && n.previous_award == previous
+        && n.new_award == next
+        && n.points_delta == next - previous
         && n.previous_status == before.status
         && n.new_status == (after.is_deleted ? 'DELETED' : after.status)
-        && ((after.is_deleted == true && n.type == 'deleted'
-          && n.title == 'Submission deleted'
-          && n.message == 'Your recycling submission has been removed.')
-          || (after.is_deleted == false && n.type == 'updated'
-          && n.title == 'Submission updated'
-          && n.message == 'Your recycling submission has been updated.'));
+        && (after.is_deleted == true
+          ? (n.type == 'deleted' && n.title == 'Submission deleted'
+            && n.message == 'Your recycling submission has been removed.')
+          : (after.is_deleted == false && n.type == 'updated'
+            && n.title == 'Submission updated'
+            && n.message == 'Your recycling submission has been updated.'));
     }
 
     function adjustmentNoticeMatches(before, after, recordId, op) {
@@ -468,8 +477,10 @@ service cloud.firestore {
     function adjustmentNoticeFromRecord(n, recordId, op) {
       let before = get(/databases/$(database)/documents/records/$(recordId));
       let after = getAfter(/databases/$(database)/documents/records/$(recordId));
+      // Full record validation is mandatory on the accompanying record write.
       return before != null && after != null
-        && adjustmentTransition(before.data, after.data, op)
+        && before.data.last_operation_id != op && after.data.last_operation_id == op
+        && after.data.updated_at == request.time
         && validAdjustmentNotice(n, before.data, after.data, recordId, op);
     }
 
@@ -534,7 +545,7 @@ service cloud.firestore {
       let delta = adjustmentDelta(before, d);
       return recordId.matches('^REC-[a-f0-9]{32}$')
         && adjustmentTransition(before, d, op)
-        && (validSoftDeletion(before, d) || validRecordCorrection(before, d))
+        && (d.is_deleted == true ? validSoftDeletion(before, d) : validRecordCorrection(before, d))
         && adjustmentNoticeMatches(before, d, recordId, op)
         && (delta == 0 || adjustmentWalletMatches(before.user_id, op, delta));
     }
@@ -544,7 +555,8 @@ service cloud.firestore {
         (signedIn() && resource.data.user_id == request.auth.uid
           && resource.data.is_deleted == false);
       allow create: if signedIn() && validPendingSubmission(recordId);
-      allow update: if isAdmin() && (validInitialVerification(recordId) || validRecordAdjustment(recordId));
+      allow update: if isAdmin() && (adjustmentId(request.resource.data.last_operation_id)
+        ? validRecordAdjustment(recordId) : validInitialVerification(recordId));
       allow delete: if false;
     }
 
@@ -573,10 +585,10 @@ service cloud.firestore {
       allow read: if isAdmin() ||
         (signedIn() && (resource.data.recipient_uid == request.auth.uid
           || resource.data.recipient_uid == null));
-      allow create: if isAdmin() && (validAnnouncement(notificationId)
-        || (notificationId.matches('^REC-[a-f0-9]{32}$')
-          && validVerificationNoticeCreate(notificationId))
-        || validAdjustmentNoticeCreate(notificationId));
+      allow create: if isAdmin() && (adjustmentId(notificationId)
+        ? validAdjustmentNoticeCreate(notificationId)
+        : (notificationId.matches('^REC-[a-f0-9]{32}$')
+          ? validVerificationNoticeCreate(notificationId) : validAnnouncement(notificationId)));
       allow update, delete: if false;
     }
 
