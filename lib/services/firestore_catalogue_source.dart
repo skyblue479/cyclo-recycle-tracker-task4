@@ -96,13 +96,20 @@ abstract interface class FirestoreVerificationWriter {
   });
 }
 
+abstract interface class FirestoreRecordAdjustmentWriter {
+  Future<void> writeRecordAdjustment(String uid, String recordId, String operationId, {
+    required bool delete, String? status, String? materialId, String? centreId,
+    double? weight, String? rejectionReason, String? adminNotes,
+  });
+}
+
 class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     FirestoreUserSource, FirestoreRecordSource, FirestoreNotificationSource,
     FirestoreRedemptionSource, FirestoreAdminRoleSource,
     FirestoreAdminDirectorySource, FirestoreAdminNotificationSource,
     FirestoreNotificationStateWriter, FirestoreCatalogueWriter,
     FirestoreAnnouncementWriter, FirestoreSubmissionWriter,
-    FirestoreVerificationWriter {
+    FirestoreVerificationWriter, FirestoreRecordAdjustmentWriter {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -532,7 +539,9 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
           return;
         }
         if (d['status'] != 'PENDING' || d['points_credited'] != false ||
-            d['awarded_points'] != 0 || d['last_operation_id'] != null ||
+            d['awarded_points'] != 0 ||
+            (d['last_operation_id'] != null &&
+              !RegExp(r'^ADJ-[a-f0-9]{32}$').hasMatch(d['last_operation_id'].toString())) ||
             priorNotice.exists) {
           throw StateError('Only an unverified pending submission may be decided.');
         }
@@ -634,5 +643,146 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
       if (!confirmed) rethrow;
       // The matching decision is already committed; no additional write.
     }
+  }
+
+  @override
+  Future<void> writeRecordAdjustment(String uid, String recordId, String operationId, {
+    required bool delete, String? status, String? materialId, String? centreId,
+    double? weight, String? rejectionReason, String? adminNotes,
+  }) async {
+    _requireRoleOwner(uid);
+    bool validId(String? id) => id != null && id.trim().isNotEmpty &&
+        id.length <= 128 && !id.contains('/');
+    if (!RegExp(r'^REC-[a-f0-9]{32}$').hasMatch(recordId) ||
+        !RegExp(r'^ADJ-[a-f0-9]{32}$').hasMatch(operationId) ||
+        (!delete && (!const ['PENDING','APPROVED','REJECTED'].contains(status) ||
+          !validId(materialId) || !validId(centreId) || weight == null ||
+          !weight.isFinite || weight <= 0 || weight > 1000 ||
+          adminNotes == null || adminNotes.length > 1000 ||
+          (status == 'REJECTED' && (rejectionReason == null ||
+            rejectionReason.trim().isEmpty || rejectionReason.length > 500)) ||
+          (status != 'REJECTED' && rejectionReason != null)))) {
+      throw ArgumentError('Invalid adjustment input.');
+    }
+    final role = _db.collection('admins').doc(uid);
+    final ref = _db.collection('records').doc(recordId);
+    final notice = _db.collection('notifications').doc(operationId);
+    await _db.runTransaction<void>((tx) async {
+      _requireRoleOwner(uid);
+      if (!_validAdminRole((await tx.get(role)).data())) {
+        throw StateError('Active admin role required.');
+      }
+      final before = (await tx.get(ref)).data();
+      final prior = await tx.get(notice);
+      _requireRoleOwner(uid);
+      if (before == null) throw StateError('Submission not found.');
+      if (prior.exists) {
+        final n = prior.data()!;
+        if (n['record_id'] == recordId && n['operation_id'] == operationId &&
+            n['created_by'] == uid && n['recipient_uid'] == before['user_id'] &&
+            before['last_operation_id'] == operationId &&
+            (delete ? before['is_deleted'] == true && n['type'] == 'deleted'
+              : before['is_deleted'] == false && n['type'] == 'updated' &&
+                before['status'] == status && before['verified_material_id'] == materialId &&
+                before['verified_centre_id'] == centreId && before['verified_weight_kg'] == weight &&
+                before['rejection_reason'] == rejectionReason && before['admin_notes'] == adminNotes)) {
+          return;
+        }
+        throw StateError('Adjustment operation ID already used.');
+      }
+      if (before['is_deleted'] != false) throw StateError('Submission already deleted.');
+      final owner = before['user_id'];
+      final oldAward = before['awarded_points'];
+      final oldStatus = before['status'];
+      if (owner is! String || !validId(owner) || oldAward is! int ||
+          oldAward < 0 || oldAward > 10000000 ||
+          !const ['PENDING','APPROVED','REJECTED'].contains(oldStatus) ||
+          before['points_credited'] != (oldStatus == 'APPROVED') ||
+          (oldStatus != 'APPROVED' && oldAward != 0)) {
+        throw StateError('Invalid original record.');
+      }
+      final oldCredit = before['points_credited'] == true ? oldAward : 0;
+      var newCredit = 0;
+      final update = <String,dynamic>{
+        'last_operation_id': operationId,
+        'updated_at': FieldValue.serverTimestamp(),
+      };
+      if (delete) {
+        update.addAll({
+          'is_deleted': true, 'points_credited': false,
+          'deleted_by': uid, 'deleted_at': FieldValue.serverTimestamp(),
+        });
+      } else {
+        final m = (await tx.get(_db.collection('materials').doc(materialId!))).data();
+        final c = (await tx.get(_db.collection('recycling_centres').doc(centreId!))).data();
+        final name = m?['name'];
+        final centreName = c?['name'];
+        final accepted = c?['accepted_material_ids'];
+        if (m?['is_active'] != true || c?['is_active'] != true ||
+            name is! String || name.trim().isEmpty ||
+            centreName is! String || centreName.trim().isEmpty ||
+            accepted is! List || !accepted.contains(materialId)) {
+          throw StateError('Invalid active material/centre selection.');
+        }
+        int? rate;
+        if (status == 'APPROVED') {
+          final evidence = before['evidence_path'];
+          if (evidence is! String || evidence.trim().isEmpty || evidence.length > 1000) {
+            throw StateError('Evidence must be attached before approval.');
+          }
+          final chosen = oldStatus == 'APPROVED' &&
+              before['verified_material_id'] == materialId
+              ? before['points_per_kg_at_verification'] : m?['points_per_kg'];
+          if (chosen is! int || chosen <= 0 || chosen > 10000) {
+            throw StateError('Invalid verification rate.');
+          }
+          rate = chosen;
+          newCredit = (weight! * rate).round();
+        }
+        update.addAll({
+          'status': status, 'verified_material_id': materialId,
+          'verified_material_name': name, 'verified_centre_id': centreId,
+          'verified_centre_name': centreName, 'verified_weight_kg': weight,
+          'points_per_kg_at_verification': rate,
+          'awarded_points': newCredit, 'points_credited': status == 'APPROVED',
+          'rejection_reason': rejectionReason, 'admin_notes': adminNotes,
+          'verified_by': uid, 'verified_at': FieldValue.serverTimestamp(),
+        });
+      }
+      final delta = newCredit - oldCredit;
+      if (delta != 0) {
+        final wallet = _db.collection('users').doc(owner);
+        final p = (await tx.get(wallet)).data();
+        final available = p?['available_points'];
+        final earned = p?['earned_points'];
+        final spent = p?['spent_points'];
+        if (available is! int || earned is! int || spent is! int ||
+            available < 0 || earned < 0 || spent < 0 ||
+            available != earned - spent || earned > 1000000000 ||
+            available + delta < 0 || earned + delta < 0 ||
+            earned + delta > 1000000000 || p?['last_operation_id'] == operationId) {
+          throw StateError('Wallet adjustment would violate balance integrity.');
+        }
+        _requireRoleOwner(uid);
+        tx.update(wallet, {
+          'available_points': available + delta, 'earned_points': earned + delta,
+          'last_operation_id': operationId, 'updated_at': FieldValue.serverTimestamp(),
+        });
+      }
+      _requireRoleOwner(uid);
+      tx.update(ref, update);
+      tx.set(notice, {
+        'recipient_uid': owner,
+        'title': delete ? 'Submission deleted' : 'Submission updated',
+        'message': delete ? 'Your recycling submission has been removed.' :
+            'Your recycling submission has been updated.',
+        'type': delete ? 'deleted' : 'updated',
+        'record_id': recordId, 'operation_id': operationId,
+        'created_by': uid, 'created_at': FieldValue.serverTimestamp(),
+        'previous_award': oldCredit, 'new_award': newCredit,
+        'points_delta': delta, 'previous_status': oldStatus,
+        'new_status': delete ? 'DELETED' : status,
+      });
+    });
   }
 }
