@@ -188,7 +188,20 @@ try{
     await assertSucceeds(adjustment(admin,5,15,{weight:2}));
     assert.equal((await readWallet()).available_points,74);
   });
-  await check('D7E-20','Operation ID reuse denied on another record',()=>assertFails(adjustment(admin,6,15)));
+  await check('D7E-20','Operation ID reuse denied on another record',async()=>{
+    // Establish a dedicated zero-delta operation independently of D7E-19.
+    await assertSucceeds(adjustment(admin,8,20,{weight:2}));
+    const existing=await getDocFromServer(notice(admin,20));
+    assert.equal(existing.exists(),true);
+    assert.equal(existing.data().record_id,rid(8));
+    assert.equal(existing.data().points_delta,0);
+    const previous=await readRecord(6);
+    const before=await readWallet();
+    await assertFails(adjustment(admin,6,20));
+    assert.deepEqual(await readRecord(6),previous);
+    assert.deepEqual(await readWallet(),before);
+    assert.equal((await getDocFromServer(notice(admin,20))).data().record_id,rid(8));
+  });
   await check('D7E-21','Evidence-less edit cannot approve',async()=>{
     await env.withSecurityRulesDisabled(async ctx=>updateDoc(rec(ctx.firestore(),7),{
       status:'PENDING',awarded_points:0,points_credited:false,evidence_path:null,evidence_name:null,
