@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../services/cyclo_repository.dart';
+import '../services/firestore_cyclo_repository.dart';
 import 'admin_centres_screen.dart';
 import 'admin_materials_screen.dart';
 import 'admin_notifications_screen.dart';
@@ -132,7 +133,9 @@ class AdminDashboardScreen extends StatelessWidget {
               const SizedBox(height: 14),
               Text(readOnlyPreview
                   ? 'Firebase admin preview — no management writes enabled.'
-                  : 'Demo mode: records and admin changes are kept in memory until the app restarts.',
+                  : repository is FirestoreCycloRepository
+                      ? 'Assessment mode: changes saved to Firestore. Evidence-based approval is deferred.'
+                      : 'Demo mode: records and admin changes are kept in memory until the app restarts.',
                   style: const TextStyle(color: Colors.grey, fontSize: 11), textAlign: TextAlign.center),
             ],
           )),
