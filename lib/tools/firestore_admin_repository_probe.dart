@@ -151,38 +151,6 @@ class _AdminRepositoryProbeState extends State<AdminRepositoryProbe> {
         _log('NOTE: Empty datasets verify query access, not populated document mapping.');
       }
     } on FirebaseException catch (error) {
-          if (error.code != 'permission-denied') rethrow;
-          denied = true;
-        }
-        if (!denied) throw StateError('Unscoped query unexpectedly allowed: $name');
-      }
-      _check(true, 'D6.4-09 Firestore denies all four unscoped private queries');
-
-      await auth.signOut();
-      _check(!repo.sessionActive && repo.currentProfile == null &&
-          repo.wallet == null && repo.records.isEmpty &&
-          repo.notifications.isEmpty && repo.redemptions.isEmpty,
-          'D6.4-10 Sign-out hides all private caches');
-      repo.invalidateSession();
-      await auth.signInWithEmailAndPassword(email: email, password: password);
-      _check(!repo.sessionActive && repo.currentProfile == null &&
-          repo.history.isEmpty && repo.inbox.isEmpty && repo.redemptions.isEmpty,
-          'D6.4-11 Invalidated repository cannot be reused after re-login');
-
-      final fresh = FirestoreCycloRepository();
-      second = fresh;
-      await fresh.refreshOwnProfile();
-      await fresh.refreshOwnHistory();
-      await fresh.refreshOwnNotifications();
-      await fresh.refreshOwnRedemptions();
-      _check(fresh.currentProfile?.uid == uid && fresh.isHistoryLoaded &&
-          fresh.isInboxLoaded && fresh.isRedemptionLoaded,
-          'D6.4-12 Fresh repository reloads all private datasets');
-      _log('D6.4 SUMMARY: $_passed/12 checks passed');
-      if (fresh.history.isEmpty || fresh.inbox.isEmpty || fresh.redemptions.isEmpty) {
-        _log('NOTE: empty datasets verify query access, not populated document mapping.');
-      }
-    } on FirebaseException catch (error) {
       _log('FAIL: ${error.plugin}/${error.code}');
     } catch (error) {
       _log('FAIL: ${error.runtimeType}; review preceding checks');
