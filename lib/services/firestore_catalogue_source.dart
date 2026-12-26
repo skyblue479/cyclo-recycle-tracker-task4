@@ -40,9 +40,15 @@ abstract interface class FirestoreRedemptionSource {
   Future<List<CatalogueDocument>> readOwnRedemptions(String uid);
 }
 
+/// Role checks are server-backed; a requested admin scope is not a privilege.
+abstract interface class FirestoreAdminRoleSource {
+  Future<bool> readActiveAdminRole(String uid);
+  Stream<bool> watchActiveAdminRole(String uid);
+}
+
 class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     FirestoreUserSource, FirestoreRecordSource, FirestoreNotificationSource,
-    FirestoreRedemptionSource {
+    FirestoreRedemptionSource, FirestoreAdminRoleSource {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -151,5 +157,40 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     return snapshot.docs
         .map((doc) => CatalogueDocument(doc.id, doc.data()))
         .toList(growable: false);
+  }
+
+  bool _validAdminRole(Map<String, dynamic>? data) {
+    final name = data?['display_name'];
+    return data?['is_active'] == true && name is String && name.trim().isNotEmpty;
+  }
+
+  void _requireRoleOwner(String uid) {
+    if (currentUid != uid || uid.isEmpty || uid.contains('/')) {
+      throw StateError('Admin role owner mismatch.');
+    }
+  }
+
+  @override
+  Future<bool> readActiveAdminRole(String uid) async {
+    _requireRoleOwner(uid);
+    final snapshot = await _db.collection('admins').doc(uid).get(
+      const GetOptions(source: Source.server),
+    );
+    _requireRoleOwner(uid);
+    if (snapshot.metadata.isFromCache || snapshot.metadata.hasPendingWrites) {
+      throw StateError('Server-confirmed admin role required.');
+    }
+    return _validAdminRole(snapshot.data());
+  }
+
+  @override
+  Stream<bool> watchActiveAdminRole(String uid) {
+    _requireRoleOwner(uid);
+    return _db.collection('admins').doc(uid)
+        .snapshots(includeMetadataChanges: true)
+        .where((snapshot) => !snapshot.metadata.isFromCache &&
+            !snapshot.metadata.hasPendingWrites)
+        .map((snapshot) =>
+            currentUid == uid && _validAdminRole(snapshot.data()));
   }
 }
