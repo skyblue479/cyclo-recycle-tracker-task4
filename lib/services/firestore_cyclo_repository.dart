@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/admin_account.dart';
+import '../models/admin_dashboard_metrics.dart';
 import '../models/app_notification.dart';
 import '../models/collection_point.dart';
 import '../models/material_item.dart';
@@ -158,6 +159,78 @@ class FirestoreCycloRepository extends CycloRepository {
     }
   }
 
+  AdminDashboardMetrics? get dashboardMetrics {
+    final directory = adminDirectory;
+    return directory == null ? null :
+        AdminDashboardMetrics.fromRecords(directory.records);
+  }
+
+  List<PersistentNotification> _systemNotifications = const [];
+  Future<void>? _systemNotificationsPending;
+  bool _systemNotificationsLoaded = false;
+  bool _systemNotificationsLoading = false;
+  Object? _systemNotificationsError;
+
+  List<PersistentNotification> get systemNotifications =>
+      isAdminAuthorized ? _systemNotifications : const [];
+  bool get isSystemNotificationsLoaded =>
+      isAdminAuthorized && _systemNotificationsLoaded;
+  bool get isSystemNotificationsLoading =>
+      sessionActive && adminScope && _systemNotificationsLoading;
+  Object? get systemNotificationsError =>
+      sessionActive && adminScope ? _systemNotificationsError : null;
+
+  void _clearSystemNotifications() {
+    _systemNotifications = const [];
+    _systemNotificationsLoaded = false;
+  }
+
+  Future<void> refreshSystemNotifications() {
+    _requireSession();
+    if (!adminScope) throw StateError('Admin scope is required.');
+    if (_source is! FirestoreAdminNotificationSource) {
+      throw UnsupportedError('System notifications require an admin notification source.');
+    }
+    return _systemNotificationsPending ??=
+        Future<void>.microtask(_loadSystemNotifications)
+            .whenComplete(() { _systemNotificationsPending = null; });
+  }
+
+  Future<void> _loadSystemNotifications() async {
+    _requireSession();
+    _clearSystemNotifications();
+    _systemNotificationsLoading = true;
+    _systemNotificationsError = null;
+    notifyListeners();
+    try {
+      await verifyAdminSession();
+      _requireSession();
+      final docs = await (_source as FirestoreAdminNotificationSource)
+          .readSystemNotifications(sessionUid);
+      _requireSession();
+      final mapped = FirestoreNotificationMapper.system(docs);
+      await verifyAdminSession();
+      _requireSession();
+      if (!isAdminAuthorized) throw StateError('Admin authorization ended.');
+      _systemNotifications = mapped;
+      _systemNotificationsLoaded = true;
+    } catch (error) {
+      if (sessionActive) {
+        _clearSystemNotifications();
+        _systemNotificationsError = error;
+        if (error is FirebaseException && error.code == 'permission-denied') {
+          _invalidate();
+        }
+      }
+      rethrow;
+    } finally {
+      if (sessionActive) {
+        _systemNotificationsLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
   late final String sessionUid;
   late final StreamSubscription<String?> _subscription;
   bool _invalidated = false;
@@ -251,6 +324,9 @@ class FirestoreCycloRepository extends CycloRepository {
     if (_disposed || _invalidated) return;
     _invalidated = true;
     _adminAuthorized = false;
+    _clearSystemNotifications();
+    _systemNotificationsLoading = false;
+    _systemNotificationsError = null;
     _clearDirectory();
     _directoryLoading = false;
     _directoryError = null;
@@ -280,6 +356,8 @@ class FirestoreCycloRepository extends CycloRepository {
   void dispose() {
     _disposed = true;
     _adminAuthorized = false;
+    _clearSystemNotifications();
+    _systemNotificationsError = null;
     _clearDirectory();
     _directoryError = null;
     _clearRedemptions();
@@ -596,7 +674,7 @@ class FirestoreCycloRepository extends CycloRepository {
   );
   @override
   List<AppNotification> get notifications => List.unmodifiable(
-    inbox.map((item) => item.toLegacy()),
+    (adminScope ? systemNotifications : inbox).map((item) => item.toLegacy()),
   );
   @override
   List<CycloUser> get users {
@@ -621,8 +699,14 @@ class FirestoreCycloRepository extends CycloRepository {
     return sessionActive && userId == sessionUid ? records : const [];
   }
   @override
-  List<AppNotification> notificationsForUser(String userId) =>
-      sessionActive && userId == sessionUid ? notifications : const [];
+  List<AppNotification> notificationsForUser(String userId) {
+    if (adminScope) {
+      return List.unmodifiable(systemNotifications.where((item) =>
+          item.recipientUid == null || item.recipientUid == userId)
+          .map((item) => item.toLegacy()));
+    }
+    return sessionActive && userId == sessionUid ? notifications : const [];
+  }
   @override
   RecycleRecord? recordById(String id) {
     for (final record in _visibleRecords) {
@@ -653,7 +737,11 @@ class FirestoreCycloRepository extends CycloRepository {
   }
   @override
   Future<List<AppNotification>> fetchNotifications() async {
-    await refreshOwnNotifications();
+    if (adminScope) {
+      await refreshSystemNotifications();
+    } else {
+      await refreshOwnNotifications();
+    }
     _requireSession();
     return notifications;
   }
