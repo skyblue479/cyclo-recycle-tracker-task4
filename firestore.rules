@@ -338,7 +338,7 @@ service cloud.firestore {
     }
 
     function validInitialApproval(before, d, id) {
-      return before.evidence_path is string && before.evidence_path.size() > 0
+      return validAnnouncementText(before.evidence_path, 1000)
         && d.points_credited == true && d.awarded_points is int && d.awarded_points >= 0
         && d.rejection_reason == null
         && validSubmissionId(d.verified_material_id)
@@ -389,6 +389,9 @@ service cloud.firestore {
         && before.last_operation_id != id && after.updated_at == request.time
         && before.awarded_points is int && before.awarded_points >= 0
         && before.awarded_points <= 10000000
+        && before.status in ['PENDING','APPROVED','REJECTED']
+        && before.points_credited == (before.status == 'APPROVED')
+        && (before.status == 'APPROVED' || before.awarded_points == 0)
         && after.awarded_points is int && after.awarded_points >= 0
         && after.awarded_points <= 10000000;
     }
@@ -472,7 +475,8 @@ service cloud.firestore {
 
     function validAdjustmentNoticeCreate(op) {
       let n = request.resource.data;
-      return adjustmentId(op) && validSubmissionId(n.record_id)
+      return adjustmentId(op) && n.record_id is string
+        && n.record_id.matches('^REC-[a-f0-9]{32}$')
         && adjustmentNoticeFromRecord(n, n.record_id, op);
     }
 
@@ -528,7 +532,8 @@ service cloud.firestore {
       let d = request.resource.data;
       let op = d.last_operation_id;
       let delta = adjustmentDelta(before, d);
-      return adjustmentTransition(before, d, op)
+      return recordId.matches('^REC-[a-f0-9]{32}$')
+        && adjustmentTransition(before, d, op)
         && (validSoftDeletion(before, d) || validRecordCorrection(before, d))
         && adjustmentNoticeMatches(before, d, recordId, op)
         && (delta == 0 || adjustmentWalletMatches(before.user_id, op, delta));
