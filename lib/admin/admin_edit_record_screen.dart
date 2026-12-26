@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/recycle_record.dart';
 import '../services/cyclo_repository.dart';
+import '../services/firestore_cyclo_repository.dart';
 import 'admin_widgets.dart';
 
 class AdminEditRecordScreen extends StatefulWidget {
@@ -78,7 +79,7 @@ class _AdminEditRecordScreenState extends State<AdminEditRecordScreen> {
         adminNotes: _notesController.text,
       );
       if (!mounted) return;
-      showAdminMessage(context, 'Submission updated. Points balance recalculated from approved records.');
+      showAdminMessage(context, 'Submission updated successfully.');
       Navigator.pop(context, true);
     } catch (error) {
       if (!mounted) return;
@@ -150,7 +151,7 @@ class _AdminEditRecordScreenState extends State<AdminEditRecordScreen> {
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(key: ValueKey(_centre), initialValue: _centre, isExpanded: true, decoration: InputDecoration(labelText: 'Collection point', filled: true, fillColor: Colors.white, border: OutlineInputBorder(borderRadius: BorderRadius.circular(13))), items: centres.map((item) => DropdownMenuItem(value: item.name, child: Text(item.name, overflow: TextOverflow.ellipsis))).toList(), onChanged: (value) => setState(() { _centre = value; _error = null; })),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(key: ValueKey(_status), initialValue: _status, decoration: InputDecoration(labelText: 'Status', filled: true, fillColor: Colors.white, border: OutlineInputBorder(borderRadius: BorderRadius.circular(13))), items: const [DropdownMenuItem(value: 'Pending', child: Text('Pending Admin Verification')), DropdownMenuItem(value: 'Approved', child: Text('Approved')), DropdownMenuItem(value: 'Rejected', child: Text('Rejected'))], onChanged: (value) => setState(() { _status = value ?? 'Pending'; _error = null; })),
+              DropdownButtonFormField<String>(key: ValueKey(_status), initialValue: _status, decoration: InputDecoration(labelText: 'Status', filled: true, fillColor: Colors.white, border: OutlineInputBorder(borderRadius: BorderRadius.circular(13))), items: [const DropdownMenuItem(value: 'Pending', child: Text('Pending Admin Verification')), if (widget.repository is! FirestoreCycloRepository || record.isApproved) const DropdownMenuItem(value: 'Approved', child: Text('Approved')), const DropdownMenuItem(value: 'Rejected', child: Text('Rejected'))], onChanged: (value) => setState(() { _status = value ?? 'Pending'; _error = null; })),
               if (_status == 'Rejected') ...[
                 const SizedBox(height: 12),
                 TextField(controller: _reasonController, maxLines: 2, decoration: InputDecoration(labelText: 'Rejection reason (required)', filled: true, fillColor: Colors.white, border: OutlineInputBorder(borderRadius: BorderRadius.circular(13))), onChanged: (_) => setState(() => _error = null)),
