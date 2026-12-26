@@ -19,6 +19,8 @@ import 'models/user.dart';
 import 'services/cyclo_repository.dart';
 import 'services/firebase_identity_service.dart';
 import 'services/in_memory_cyclo_repository.dart';
+import 'services/integration_session_factory.dart';
+import 'services/integration_session_gate.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -85,7 +87,9 @@ class RedemptionRecord {
 class CycloApp extends StatefulWidget {
   // Null only for the isolated legacy baseline and widget tests.
   final FirebaseIdentityService? identityService;
-  const CycloApp({super.key, this.identityService});
+  final IntegrationSessionFactory? integrationSessionFactory;
+  const CycloApp({super.key, this.identityService, this.integrationSessionFactory})
+      : assert(integrationSessionFactory == null || identityService != null);
 
   @override
   State<CycloApp> createState() => _CycloAppState();
@@ -333,7 +337,8 @@ class _CycloAppState extends State<CycloApp> {
     return MaterialApp(
       scaffoldMessengerKey: _messengerKey,
       debugShowCheckedModeBanner: false,
-      title: 'Cyclo - Recycle Points Tracker',
+      title: widget.integrationSessionFactory == null
+          ? 'Cyclo - Recycle Points Tracker' : 'CYCLO · LOCAL EMULATOR',
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(seedColor: primaryGreen),
@@ -376,6 +381,14 @@ class _CycloAppState extends State<CycloApp> {
                     ),
                   ),
                 )
+          : widget.integrationSessionFactory != null && (_adminUid != null || currentUser?.uid != null)
+          ? IntegrationSessionGate(
+              key: ValueKey('E1:${_adminUid ?? currentUser!.uid}:${_adminUid != null}'),
+              uid: _adminUid ?? currentUser!.uid!,
+              adminScope: _adminUid != null,
+              factory: widget.integrationSessionFactory!,
+              onLogout: _logout,
+            )
           : _adminName != null
           ? AdminDashboardScreen(
               repository: repository,
