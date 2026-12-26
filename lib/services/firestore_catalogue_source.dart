@@ -79,11 +79,17 @@ abstract interface class FirestoreCatalogueWriter {
   );
 }
 
+abstract interface class FirestoreAnnouncementWriter {
+  Future<void> writeAnnouncement(String uid, String operationId,
+      {required String title, required String message});
+}
+
 class FirebaseCatalogueSource implements FirestoreCatalogueSource,
     FirestoreUserSource, FirestoreRecordSource, FirestoreNotificationSource,
     FirestoreRedemptionSource, FirestoreAdminRoleSource,
     FirestoreAdminDirectorySource, FirestoreAdminNotificationSource,
-    FirestoreNotificationStateWriter, FirestoreCatalogueWriter {
+    FirestoreNotificationStateWriter, FirestoreCatalogueWriter,
+    FirestoreAnnouncementWriter {
   FirebaseCatalogueSource({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
@@ -337,5 +343,49 @@ class FirebaseCatalogueSource implements FirestoreCatalogueSource,
       }
     });
     // Once commit succeeds, a later session change does not undo that write.
+  }
+
+  @override
+  Future<void> writeAnnouncement(String uid, String operationId,
+      {required String title, required String message}) async {
+    _requireRoleOwner(uid);
+    if (!RegExp(r'^ANN-[a-f0-9]{32}$').hasMatch(operationId) ||
+        title.trim().isEmpty || title.length > 120 ||
+        message.trim().isEmpty || message.length > 2000) {
+      throw ArgumentError('Invalid announcement.');
+    }
+    final role = _db.collection('admins').doc(uid);
+    final ref = _db.collection('notifications').doc(operationId);
+    await _db.runTransaction<void>((transaction) async {
+      _requireRoleOwner(uid);
+      final admin = await transaction.get(role);
+      if (!_validAdminRole(admin.data())) {
+        throw StateError('Active admin role required.');
+      }
+      final existing = await transaction.get(ref);
+      _requireRoleOwner(uid);
+      final fields = <String, dynamic>{
+        'recipient_uid': null,
+        'title': title,
+        'message': message,
+        'type': 'announcement',
+        'record_id': null,
+        'operation_id': operationId,
+        'created_by': uid,
+      };
+      if (existing.exists) {
+        final data = existing.data()!;
+        if (fields.entries.every((entry) =>
+            data.containsKey(entry.key) && data[entry.key] == entry.value) &&
+            data['created_at'] is Timestamp) {
+          return; // Same operation already committed; never overwrite it.
+        }
+        throw StateError('Announcement operation ID already used.');
+      }
+      transaction.set(ref, {
+        ...fields,
+        'created_at': FieldValue.serverTimestamp(),
+      });
+    });
   }
 }
