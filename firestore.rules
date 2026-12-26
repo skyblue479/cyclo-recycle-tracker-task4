@@ -192,11 +192,64 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // D7.4: staged metadata only; no proof object exists yet.
+    function validSubmissionReferences(d) {
+      let profile = getAfter(/databases/$(database)/documents/users/$(request.auth.uid));
+      let material = getAfter(/databases/$(database)/documents/materials/$(d.submitted_material_id));
+      let centre = getAfter(/databases/$(database)/documents/recycling_centres/$(d.submitted_centre_id));
+      return profile != null && material != null && centre != null
+        && d.user_name_snapshot == profile.data.full_name
+        && material.data.is_active == true && centre.data.is_active == true
+        && d.submitted_material_name == material.data.name
+        && d.submitted_centre_name == centre.data.name
+        && centre.data.accepted_material_ids.hasAny([d.submitted_material_id])
+        && d.points_per_kg_at_submission == material.data.points_per_kg
+        && d.estimated_points == math.round(d.submitted_weight_kg * d.points_per_kg_at_submission);
+    }
+
+    function validSubmissionId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && !id.matches('.*/.*');
+    }
+
+    function validPendingSubmission(id) {
+      let d = request.resource.data;
+      let fields = ['user_id','user_name_snapshot','submitted_material_id','submitted_material_name',
+          'submitted_centre_id','submitted_centre_name','submitted_weight_kg','points_per_kg_at_submission',
+          'estimated_points','evidence_path','evidence_name','status',
+          'verified_material_id','verified_material_name','verified_centre_id','verified_centre_name',
+          'verified_weight_kg','points_per_kg_at_verification','awarded_points','points_credited',
+          'rejection_reason','admin_notes','verified_by','verified_at',
+          'is_deleted','deleted_by','deleted_at','last_operation_id',
+          'created_at','updated_at'];
+      return id.matches('^REC-[a-f0-9]{32}$')
+        && d.keys().hasAll(fields) && d.keys().hasOnly(fields)
+        && isOwner(d.user_id)
+        && validSubmissionId(d.submitted_material_id)
+        && validSubmissionId(d.submitted_centre_id)
+        && d.submitted_weight_kg is number && d.submitted_weight_kg > 0
+        && d.submitted_weight_kg <= 1000
+        && d.points_per_kg_at_submission is int
+        && d.points_per_kg_at_submission > 0 && d.points_per_kg_at_submission <= 10000
+        && d.estimated_points is int && d.estimated_points >= 0
+        && d.evidence_path == null && d.evidence_name == null
+        && d.status == 'PENDING' && d.awarded_points is int && d.awarded_points == 0
+        && d.points_credited == false && d.admin_notes == ''
+        && d.verified_material_id == null && d.verified_material_name == null
+        && d.verified_centre_id == null && d.verified_centre_name == null
+        && d.verified_weight_kg == null && d.points_per_kg_at_verification == null
+        && d.rejection_reason == null && d.verified_by == null && d.verified_at == null
+        && d.is_deleted == false && d.deleted_by == null && d.deleted_at == null
+        && d.last_operation_id == null
+        && d.created_at == request.time && d.updated_at == request.time
+        && validSubmissionReferences(d);
+    }
+
     match /records/{recordId} {
       allow read: if isAdmin() ||
         (signedIn() && resource.data.user_id == request.auth.uid
           && resource.data.is_deleted == false);
-      allow write: if false;
+      allow create: if signedIn() && validPendingSubmission(recordId);
+      allow update, delete: if false;
     }
 
     // D7.3: announcements only. Record-event notifications remain denied
