@@ -57,7 +57,7 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/users/$(uid)).data.username_normalized == name;
     }
 
-    // D7.1: personal notification state is the only additional client write.
+    // D7.1: personal notification state is a narrowly scoped client write.
     // The source notification must exist and be visible to this owner.
     function validNotificationState(uid, notificationId) {
       let d = request.resource.data;
@@ -118,36 +118,38 @@ service cloud.firestore {
         && d.created_at is timestamp && d.updated_at == request.time;
     }
 
-    function materialExists(id) {
+    // Read each reference only once. 0 = invalid, 1 = inactive, 2 = active.
+    // getAfter also checks the final material state in an atomic write.
+    function materialDocumentStatus(id) {
+      let material = getAfter(/databases/$(database)/documents/materials/$(id));
+      return material == null ? 0 :
+        (material.data.is_active == true ? 2 :
+          (material.data.is_active == false ? 1 : 0));
+    }
+
+    function materialReferenceStatus(id) {
       return id is string && id.size() > 0 && id.size() <= 128
-        && !id.matches('.*/.*')
-        && exists(/databases/$(database)/documents/materials/$(id));
+        && !id.matches('.*/.*') ? materialDocumentStatus(id) : 0;
     }
 
-    function materialActive(id) {
-      return get(/databases/$(database)/documents/materials/$(id)).data.is_active == true;
+    function validReferenceStatuses(ids, active) {
+      let statuses = [
+        ids.size() > 0 ? materialReferenceStatus(ids[0]) : 1,
+        ids.size() > 1 ? materialReferenceStatus(ids[1]) : 1,
+        ids.size() > 2 ? materialReferenceStatus(ids[2]) : 1,
+        ids.size() > 3 ? materialReferenceStatus(ids[3]) : 1,
+        ids.size() > 4 ? materialReferenceStatus(ids[4]) : 1,
+        ids.size() > 5 ? materialReferenceStatus(ids[5]) : 1,
+        ids.size() > 6 ? materialReferenceStatus(ids[6]) : 1,
+        ids.size() > 7 ? materialReferenceStatus(ids[7]) : 1
+      ];
+      return !statuses.hasAny([0]) && (!active || statuses.hasAny([2]));
     }
 
-    // At most eight references so rule document lookups remain bounded.
+    // Eight material lookups + at most two admin role lookups = ten.
     function validCentreMaterials(ids, active) {
       return ids is list && ids.size() <= 8 && ids.toSet().size() == ids.size()
-        && (ids.size() < 1 || materialExists(ids[0]))
-        && (ids.size() < 2 || materialExists(ids[1]))
-        && (ids.size() < 3 || materialExists(ids[2]))
-        && (ids.size() < 4 || materialExists(ids[3]))
-        && (ids.size() < 5 || materialExists(ids[4]))
-        && (ids.size() < 6 || materialExists(ids[5]))
-        && (ids.size() < 7 || materialExists(ids[6]))
-        && (ids.size() < 8 || materialExists(ids[7]))
-        && (!active ||
-          ((ids.size() >= 1 && materialActive(ids[0]))
-          || (ids.size() >= 2 && materialActive(ids[1]))
-          || (ids.size() >= 3 && materialActive(ids[2]))
-          || (ids.size() >= 4 && materialActive(ids[3]))
-          || (ids.size() >= 5 && materialActive(ids[4]))
-          || (ids.size() >= 6 && materialActive(ids[5]))
-          || (ids.size() >= 7 && materialActive(ids[6]))
-          || (ids.size() >= 8 && materialActive(ids[7]))));
+        && validReferenceStatuses(ids, active);
     }
 
     function validCentre(d) {
