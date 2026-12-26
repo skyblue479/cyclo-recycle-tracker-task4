@@ -830,19 +830,79 @@ class FirestoreCycloRepository extends CycloRepository {
     required List<int> evidence,
     String? evidenceName,
   }) async => _notReady('createSubmission');
+  void _requireVerificationWriter(String recordId) {
+    _requireSession();
+    if (!adminScope || _source is! FirestoreVerificationWriter) {
+      _notReady('Initial submission verification');
+    }
+    if (!RegExp(r'^REC-[a-f0-9]{32}$').hasMatch(recordId)) {
+      throw ArgumentError('Invalid record ID.');
+    }
+  }
+
+  Future<void> _commitVerification(String recordId, {
+    String? materialId, double? weight, String? rejectionReason,
+  }) async {
+    await verifyAdminSession();
+    _requireSession();
+    try {
+      await (_source as FirestoreVerificationWriter).writeInitialVerification(
+        sessionUid, recordId, materialId: materialId, weight: weight,
+        rejectionReason: rejectionReason,
+      );
+    } on FirebaseException catch (error) {
+      if (error.code == 'permission-denied') _invalidate();
+      rethrow;
+    }
+    if (!sessionActive) return;
+    // Wait out reads begun before commit, then refresh both affected caches.
+    final directory = _directoryPending;
+    final notices = _systemNotificationsPending;
+    for (final pending in [directory, notices]) {
+      if (pending != null) {
+        try { await pending; } catch (_) { /* Retry after commit. */ }
+      }
+    }
+    if (!sessionActive) return;
+    // Readback failures cannot roll back an already committed decision.
+    try { await refreshAdminDirectory(); } catch (_) { /* Error exposed by read path. */ }
+    if (!sessionActive) return;
+    try { await refreshSystemNotifications(); } catch (_) { /* Error exposed by read path. */ }
+  }
+
   @override
   Future<void> approveSubmission({
     required String recordId,
     required String verifiedBy,
     required double verifiedWeight,
     required String verifiedMaterial,
-  }) async => _notReady('approveSubmission');
+  }) async {
+    _requireVerificationWriter(recordId);
+    if (!verifiedWeight.isFinite || verifiedWeight <= 0 || verifiedWeight > 1000) {
+      throw ArgumentError('Invalid verified weight.');
+    }
+    await verifyAdminSession();
+    await refreshCatalogue();
+    _requireSession();
+    final material = materialByName(verifiedMaterial.trim());
+    if (material == null) throw StateError('Active verified material required.');
+    // Legacy verifiedBy is a display label, not an authorization input.
+    await _commitVerification(recordId, materialId: material.id, weight: verifiedWeight);
+  }
+
   @override
   Future<void> rejectSubmission({
     required String recordId,
     required String verifiedBy,
     required String reason,
-  }) async => _notReady('rejectSubmission');
+  }) async {
+    _requireVerificationWriter(recordId);
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty || cleanReason.length > 500) {
+      throw ArgumentError('Invalid rejection reason.');
+    }
+    await _commitVerification(recordId, rejectionReason: cleanReason);
+  }
   @override
   Future<void> updateSubmission({
     required String recordId,
