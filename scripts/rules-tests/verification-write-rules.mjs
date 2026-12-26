@@ -164,17 +164,54 @@ try{
     assert.equal((await getDocFromServer(wallet(alice))).data().available_points,25);
   });
   await check('D7V-20','Concurrent approval transactions credit only once',async()=>{
-    const send=()=>runTransaction(admin,async tx=>{
-      const r=await tx.get(record(admin,5));
-      const p=await tx.get(wallet(admin));
-      const n=await tx.get(notice(admin,5));
-      if(r.data().status==='APPROVED'){assert.equal(n.exists(),true);return;}
-      assert.equal(r.data().status,'PENDING');
-      tx.update(record(admin,5),decision(5));
-      tx.update(wallet(admin),credit(5,p.data().available_points,p.data().earned_points));
-      tx.set(notice(admin,5),notification(5));
-    });
-    await Promise.all([send(),send()]);
+    // The SDK/emulator can reject the losing commit with permission-denied
+    // rather than retrying it. Only an exact confirmed decision is success.
+    const matches=(r,n,weight)=>r?.status==='APPROVED' &&
+      r.is_deleted===false && r.points_credited===true &&
+      r.last_operation_id===id(5) && r.verified_by==='admin-a' &&
+      r.verified_material_id==='MAT-001' && r.verified_weight_kg===weight &&
+      n?.type==='approved' && n.record_id===id(5) &&
+      n.operation_id===id(5) && n.created_by==='admin-a' &&
+      n.recipient_uid===r.user_id &&
+      n.title==='Submission approved' &&
+      n.message==='Your recycling submission has been approved.';
+    const send=async(weight=2)=>{
+      try{
+        await runTransaction(admin,async tx=>{
+          const role=await tx.get(doc(admin,'admins','admin-a'));
+          assert.equal(role.data().is_active,true);
+          const r=await tx.get(record(admin,5));
+          const p=await tx.get(wallet(admin));
+          const n=await tx.get(notice(admin,5));
+          if(matches(r.data(),n.data(),weight))return;
+          if(r.data().status!=='PENDING')throw new Error('Conflicting decision');
+          const award=Math.round(weight*10);
+          tx.update(record(admin,5),decision(5,{verified_weight_kg:weight,awarded_points:award}));
+          tx.update(wallet(admin),credit(5,p.data().available_points,p.data().earned_points,award));
+          tx.set(notice(admin,5),notification(5));
+        });
+      }catch(error){
+        if(!['permission-denied','aborted'].includes(error.code))throw error;
+        const role=await getDocFromServer(doc(admin,'admins','admin-a'));
+        const r=await getDocFromServer(record(admin,5));
+        const n=await getDocFromServer(notice(admin,5));
+        const finalRole=await getDocFromServer(doc(admin,'admins','admin-a'));
+        if(role.data().is_active!==true || finalRole.data().is_active!==true ||
+            !matches(r.data(),n.data(),weight))throw error;
+      }
+    };
+    const results=await Promise.allSettled([send(),send()]);
+    for(const result of results)if(result.status==='rejected')throw result.reason;
+    const r=(await getDocFromServer(record(alice,5))).data();
+    const n=(await getDocFromServer(notice(alice,5))).data();
+    assert.ok(matches(r,n,2));
+    assert.equal(r.awarded_points,20);
+    const p=(await getDocFromServer(wallet(alice))).data();
+    assert.equal(p.available_points,45);
+    assert.equal(p.earned_points,48);
+    assert.equal(p.spent_points,3);
+    assert.equal(p.last_operation_id,id(5));
+    await assert.rejects(send(3));
     assert.equal((await getDocFromServer(wallet(alice))).data().available_points,45);
   });
   await check('D7V-21','Zero-rounded award still requires linked wallet transaction',async()=>{
